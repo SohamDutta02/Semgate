@@ -1,0 +1,25 @@
+{
+  "api": "chat",
+  "tenant": "acme",
+  "scope": "support",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Is this charger compatible with my laptop?"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAE="
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

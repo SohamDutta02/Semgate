@@ -1,0 +1,5 @@
+context=1f1950bb8b11a2a051ac66d09a658b0b7e44c261d5af12959e048b35e8047809
+query_key=a594e3ef8a102d627111f07342b7c1f1f48b767cb9ba801ac06f79b531cb8b8d
+query="How do I reset my password?"
+temperature=sampled
+output_limit=300

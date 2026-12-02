@@ -1,0 +1,68 @@
+{
+  "api": "chat",
+  "tenant": "acme",
+  "scope": "support",
+  "read_only_tools": [
+    "lookup_order",
+    "search_docs"
+  ],
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Acme's support assistant. Answer briefly and cite the help-center article."
+      },
+      {
+        "role": "user",
+        "content": "Where is order 1042?"
+      },
+      {
+        "role": "assistant",
+        "content": "It shipped on Monday and should arrive Thursday."
+      },
+      {
+        "role": "user",
+        "content": "Can I still change the delivery address?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "search_docs",
+          "description": "Search help articles",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "q": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "q"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup_order",
+          "description": "Look up an order",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

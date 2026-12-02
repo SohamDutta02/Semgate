@@ -1,6 +1,6 @@
 # Semgate design
 
-Draft v0.2, December 2026. This replaces the September 2026 notes.
+Draft v0.3, December 2026. This replaces the September 2026 notes.
 
 ## 1. Problem
 
@@ -47,17 +47,26 @@ Only the query is compared semantically. The context must match exactly.
 | Tenant ID | Yes | Taken from authentication, never from the request body |
 | Principal scope | Yes | The caller's role, group or data-access scope; granularity is configurable per route |
 | Model ID, plus revision when the provider reports one | Yes | |
-| Output-shaping parameters | Yes | Response format or JSON schema hash, `max_tokens` bucket, stop sequences, reasoning effort, a deterministic-vs-sampled bucket (temperature 0 vs above 0) |
+| Output-shaping parameters | Yes | Response format or JSON schema, stop sequences, reasoning effort, logit bias, and a temperature bucket: `deterministic` (temperature 0) or `sampled` (anything else, including unset) |
 | System or developer instructions | Yes | |
 | Tool schemas | Yes | Sorted by name before hashing |
 | Prior turns, including tool calls and tool results | Yes (default) | Matched exactly; see §3.3 |
 | Request time | No | Handled by the freshness guard (§4) |
 
-Fields that cannot change the answer are dropped before hashing: `user`, `metadata`, `stream`, `stream_options`, `store` and request IDs. `stream` is irrelevant because Semgate can replay any cached response as a stream.
+Every other request field is handled by one of four rules. **Anything Semgate does not recognize stays in the key**, so a new API parameter can never be silently ignored.
+
+| Rule | Fields | Why |
+|---|---|---|
+| Dropped | `user`, `metadata`, `stream`, `stream_options`, `store`, `service_tier`, `prompt_cache_key`, `prompt_cache_retention`, `safety_identifier` | They cannot change what a correct answer is. `stream` is irrelevant because Semgate can replay any cached response as a stream. |
+| Collapsed into the temperature bucket | `temperature`, `top_p`, `top_k`, `min_p`, `presence_penalty`, `frequency_penalty`, `repetition_penalty`, `seed` | A cached sample is a valid answer for any sampled request. |
+| Moved to a guard | `max_tokens`, `max_completion_tokens`, `max_output_tokens` | A cached answer is eligible only if its length fits under the new request's limit (`ExceedsOutputLimit`, §4). Hashing the limit would split partitions for no gain. |
+| Makes the request not cacheable | See §3.5 | |
 
 ### 3.2 Canonicalization and fingerprinting
 
-- Parse the JSON body and serialize it in canonical form ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), JSON Canonicalization Scheme).
+- Parse the JSON body strictly. A body with duplicate object keys is rejected, because Semgate and the backend might each read a different value for the same key, and an attacker could use that disagreement to get a response cached under the wrong context.
+- Serialize it in canonical form ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), JSON Canonicalization Scheme): object keys sorted by UTF-16 code units, and numbers formatted as ECMAScript would. Semgate carries its own serializer, tested against the RFC's vectors, so a dependency update cannot change fingerprints.
+- Sort the tool list by name, since tool order does not change behavior.
 - Normalize text content to Unicode NFC. Whitespace is left as-is, because it matters in code.
 - Hash inline images and audio by their bytes. A request that only references media by URL is not cacheable by default, because the content behind a URL can change.
 - Compute the fingerprint as `SHA-256("semgate/ctx/v1" ‖ length-prefixed fields)`. The domain tag and version prefix mean that any change to canonicalization invalidates old keys cleanly instead of colliding with them.
@@ -79,10 +88,13 @@ When a request uses `previous_response_id`, the client does not resend the histo
 A request is not cacheable by default if any of these hold:
 
 - It asks for `n > 1` completions or for logprobs.
+- Its final turn is not a user message, or that message has no text.
 - It references media by URL only.
-- It forces a tool call, or exposes a tool the route has not marked read-only.
-- It carries a bypass header or `Cache-Control: no-store`.
+- It forces a tool call, or exposes a tool the route has not marked read-only. Tools are allowed when `tool_choice` is `none`, since the model cannot call them.
+- It asks for audio output.
+- It uses Responses API background mode or a server-side `conversation`.
 - It references an unknown `previous_response_id`.
+- It carries a bypass header or `Cache-Control: no-store` (checked by the proxy, M1).
 
 ## 4. Decision pipeline
 
@@ -94,7 +106,7 @@ The stages are ordered so the expensive work happens as late as possible.
 | 1 | Fingerprint the context and look up its partition | µs | `NoPartition` (no embedding computed) |
 | 2 | Embed the query, with a cache keyed by the query hash | ms | |
 | 3 | Retrieve the top-k candidates in the partition | sub-ms | `NoCandidate`, `NotYetShared` |
-| 4 | Run the hard guards on each candidate | µs | `Stale`, `TimeSensitive`, `ModelRevisionChanged`, `Contradiction`, `SuspectedPoison` |
+| 4 | Run the hard guards on each candidate | µs | `Stale`, `TimeSensitive`, `ModelRevisionChanged`, `ExceedsOutputLimit`, `Contradiction`, `SuspectedPoison` |
 | 5 | Score the calibrated risk | µs | |
 | 6 | Route the request with the cost model (§5) | µs | Serve, Verify, or Miss with `RiskAboveThreshold` / `NegativeExpectedValue` |
 
@@ -106,6 +118,7 @@ The stages are ordered so the expensive work happens as late as possible.
 - **Contradiction.** This is a cheap structural comparison between the new query and the cached one: different numbers, a flipped negation, different named entities, units or language. SafeCache found that its explicit contradiction check contributed the most to performance in ablations.
 - **Poison check.** A deletion-gain test runs against key variants computed at insert time (§7).
 - **Model revision.** If the provider reports a model fingerprint (for example `system_fingerprint`) and it differs from the entry's, the entry is vetoed and evicted.
+- **Output limit.** If the cached answer is longer than the new request's `max_tokens` (or equivalent), serving it would return more than the client allowed.
 
 **Risk model (stage 5).** The model outputs `r`, the calibrated probability that serving this candidate is unacceptable. Its features are:
 
@@ -215,6 +228,7 @@ pub enum ServeVeto {
     Stale { age_secs: u64 },
     TimeSensitive,
     ModelRevisionChanged,
+    ExceedsOutputLimit { cached_tokens: u32, limit: u32 },
     Contradiction(ContradictionKind),
     SuspectedPoison,
     // Gate
@@ -230,7 +244,7 @@ pub enum ServeVeto {
 | `Stale`, `ModelRevisionChanged` | Evict |
 | `SuspectedPoison` | Quarantine: evict, and log the key for review |
 | `VerifierRejected` | Demote by raising the entry's learned offset; evict after 3 rejections |
-| `Contradiction`, `RiskAboveThreshold`, `NegativeExpectedValue` | Keep. The new query differed; the entry may still be good. |
+| `Contradiction`, `ExceedsOutputLimit`, `RiskAboveThreshold`, `NegativeExpectedValue` | Keep. The new request differed; the entry may still be good. |
 | All others | None |
 
 Every veto is exported as a metric label and in the `x-semgate-veto` response header. That makes questions like "why is the hit rate low on this route?" answerable from a dashboard.
@@ -244,7 +258,8 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 - **Storage.** Entries live in memory, with snapshots to disk. For multi-replica deployments, partitions are sharded by fingerprint with consistent hashing, so each partition lives on exactly one replica.
 - **Streaming replay.** Cached responses are stored as final content plus usage, and replayed as SSE chunks when the client asked to stream.
 - **Response headers.** `x-semgate-decision` (serve, verify or miss), `x-semgate-veto` and `x-semgate-risk`.
-- **Performance targets, not yet measured.** Fingerprinting a 32 KB canonical request well under 100 µs with SHA hardware extensions. Decision overhead, excluding embedding, under 1 ms p50 and 5 ms p99.
+- **Performance targets.** Fingerprinting a 32 KB canonical request well under 100 µs with SHA hardware extensions. Decision overhead, excluding embedding, under 1 ms p50 and 5 ms p99.
+- **Measured in M0** (`cargo bench -p semgate-core`, ~31 KB chat request, 2-vCPU cloud Xeon with SHA extensions): hashing the canonical context takes about 17 µs, the same as raw SHA-256 over those bytes. The full pipeline (strict parse, canonicalization, NFC, RFC 8785 serialization and hashing) takes about 88 µs.
 
 ## 10. Deployment modes
 
@@ -260,6 +275,7 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 | Threat | Mitigation |
 |---|---|
 | Cross-tenant leakage | Tenant and scope come from authentication and are part of the hard key, so partitions are disjoint. |
+| Parser differential | Bodies with duplicate JSON keys are rejected (§3.2), so Semgate and the backend never disagree about which value a request carries. |
 | Cache poisoning | Private-first admission with k-principal promotion, the precomputed deletion-gain check, and quarantine (§7). |
 | Timing side channel | A hit returns faster, so inside a shared partition a principal could probe whether someone else asked a question. [Gu et al. (2025)](https://arxiv.org/abs/2502.07776) showed the same problem with provider prompt caches. Mitigations: per-principal partitions on sensitive routes, an optional latency floor on served responses, and k-principal promotion. |
 | Stale or unsafe answers | Freshness TTLs, time-sensitivity detection, and the circuit breaker. |
@@ -280,17 +296,31 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 
 **Ablations.** Embedded history instead of an exact fingerprint; two-way gate (no Verify tier); no cost model; no admission control; no contradiction guard.
 
+### 12.1 Running without a GPU
+
+Semgate's own work (hashing, vector search, guards, risk scoring) runs on a CPU. A GPU is only ever needed to run an LLM, and every milestone has a CPU-only substitute:
+
+| Need | CPU-only substitute |
+|---|---|
+| Backend for proxy tests and CI (M1 onward) | [llm-d inference simulator](https://llm-d.ai/docs/architecture/Components/inference-sim), a drop-in stand-in for vLLM's HTTP API that returns simulated responses with realistic timing |
+| Query embeddings (M2) | [`fastembed`](https://crates.io/crates/fastembed) (ONNX Runtime, quantized weights) with a small encoder such as all-MiniLM-L6-v2 |
+| Single-turn evaluation (M2–M3) | Offline replay of vCache's SemBenchmark datasets, which ship prompts, responses, embeddings and class labels, so no LLM calls are needed |
+| Warm-prefix signal and KV-aware routing (M4, M6) | [NVIDIA Dynamo mocker](https://docs.nvidia.com/dynamo/dev/user-guides/testing/mocker), which simulates block-based KV caching, prefix caching, prefill and decode timing, and publishes KV events |
+| Judge labels for multi-turn evaluation (M3) | A cheap hosted API, or a small quantized judge on CPU (free but slow) |
+
+Self-hosted savings measured against the simulators are simulated, not measured, and are reported that way. Hosted-API savings are computed from real prices. One real GPU measurement for the final write-up can come from a few rented GPU-hours. CI runs entirely on GitHub's CPU runners.
+
 ## 13. Milestones
 
 | Milestone | Deliverable | Done when |
 |---|---|---|
-| M0 | Rust workspace (`semgate-core`, `semgate-proxy`), canonicalization and fingerprinting | Property tests pass: the key is stable under field reordering and changes whenever any hard-key field changes |
-| M1 | Exact-match cache behind the proxy, `ServeVeto` plumbing, Prometheus metrics, SSE replay | Exact repeats are served end to end against vLLM and OpenAI |
+| M0 | Rust workspace (`semgate-core`, `semgate-proxy`), canonicalization and fingerprinting, CI on Linux and Windows | Property tests pass: the key is stable under field reordering and changes whenever any hard-key field changes |
+| M1 | Exact-match cache behind the proxy, `ServeVeto` plumbing, Prometheus metrics, SSE replay | Exact repeats are served end to end against the llm-d simulator and a hosted OpenAI-compatible API |
 | M2 | Embeddings, per-partition scan and HNSW, fixed-threshold baseline, evaluation harness | Baseline numbers on SemBenchmark |
 | M3 | Risk model, isotonic calibration, fixed-sequence threshold selection, shadow sampling, circuit breaker | False-hit upper bound ≤ α on held-out data |
 | M4 | Verify tier and cost model with provider pricing and the warm-prefix signal | Net savings reported after verifier cost |
 | M5 | Admission control and poisoning defenses | Adversarial evaluation results |
-| M6 | Envoy `ext_proc` mode | Demo in front of llm-d, with a results write-up |
+| M6 | Envoy `ext_proc` mode | Demo in front of llm-d (simulated backends), with a results write-up |
 
 ## 14. Open questions
 

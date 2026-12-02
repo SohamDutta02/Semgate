@@ -1,0 +1,19 @@
+{
+  "api": "chat",
+  "tenant": "acme",
+  "scope": "support",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Répondez en français."
+      },
+      {
+        "role": "user",
+        "content": "Où est ma commande ?"
+      }
+    ],
+    "temperature": 0
+  }
+}

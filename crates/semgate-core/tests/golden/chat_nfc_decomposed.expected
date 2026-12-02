@@ -1,0 +1,5 @@
+context=06097b1af20f3823c7ff6d699eca8c9616090aa10af7699cd713b0143548ab9b
+query_key=774d8c174798e3c6e7b2b20d77b04c6dc14f0bf39f3704b6be3dc8f9c54008e3
+query="Où est ma commande ?"
+temperature=deterministic
+output_limit=none

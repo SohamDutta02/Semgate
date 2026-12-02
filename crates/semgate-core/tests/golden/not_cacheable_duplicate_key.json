@@ -1,0 +1,4 @@
+{
+  "api": "chat",
+  "body_raw": "{\"model\":\"gpt-6.1-sol\",\"model\":\"gpt-6.2-astra\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+}

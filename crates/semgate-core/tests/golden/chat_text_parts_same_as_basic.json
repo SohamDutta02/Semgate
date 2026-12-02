@@ -1,0 +1,24 @@
+{
+  "api": "chat",
+  "tenant": "acme",
+  "scope": "support",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Acme's support assistant. Answer briefly and cite the help-center article."
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Can I change my billing address?"
+          }
+        ]
+      }
+    ],
+    "temperature": 1.0
+  }
+}

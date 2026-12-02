@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/semgate-core", "crates/semgate-proxy"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+authors = ["Soham Dutta"]
+repository = "https://github.com/SohamDutta02/Semgate"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
