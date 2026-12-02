@@ -1,0 +1,27 @@
+{
+  "api": "chat",
+  "read_only_tools": [
+    "lookup_order"
+  ],
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Where is order 1042?"
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup_order",
+          "parameters": {
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "tool_choice": "required"
+  }
+}

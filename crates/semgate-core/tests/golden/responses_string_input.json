@@ -1,0 +1,12 @@
+{
+  "api": "responses",
+  "tenant": "acme",
+  "scope": "support",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "instructions": "You are Acme's support assistant. Answer briefly and cite the help-center article.",
+    "input": "How do I reset my password?",
+    "max_output_tokens": 300,
+    "store": false
+  }
+}

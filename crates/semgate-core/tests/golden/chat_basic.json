@@ -1,0 +1,22 @@
+{
+  "api": "chat",
+  "tenant": "acme",
+  "scope": "support",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are Acme's support assistant. Answer briefly and cite the help-center article."
+      },
+      {
+        "role": "user",
+        "content": "How do I reset my password?"
+      }
+    ],
+    "temperature": 0.7,
+    "max_tokens": 512,
+    "user": "u_123",
+    "stream": true
+  }
+}

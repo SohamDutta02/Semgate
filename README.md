@@ -4,8 +4,8 @@
 
 Semgate sits in front of an LLM endpoint. For each request it decides whether a stored response can be returned instead of calling the model. When the answer is no, it records exactly why.
 
-> **Status: design phase. There is no code yet.**
-> The full design is in [`docs/DESIGN.md`](docs/DESIGN.md), and the milestone plan is at the end of it.
+> **Status: early development.** Milestone M0 (request canonicalization and context fingerprinting) is implemented; the proxy arrives in M1.
+> The full design is in [`docs/DESIGN.md`](docs/DESIGN.md), and the milestone plan is at the end of it. Nothing in Semgate needs a GPU (see §12.1).
 
 ## Why this exists
 
@@ -52,11 +52,33 @@ flowchart LR
     B --> A[Admission and insert]
 ```
 
+## Building
+
+Requires a recent stable Rust toolchain (edition 2024). Works the same on Linux, macOS and Windows.
+
+```sh
+cargo test --workspace          # unit, property, RFC 8785 and golden tests
+cargo bench -p semgate-core     # fingerprinting cost for a ~31 KB request
+```
+
+Fingerprint a request body from a file or standard input:
+
+```sh
+cargo run -p semgate-core --example fingerprint -- chat request.json --tenant acme --scope support
+```
+
+It prints the context fingerprint, the query key, the extracted question and the canonical context, or the reason the request is not cacheable.
+
+| Crate | Contents |
+|---|---|
+| `semgate-core` | Strict parsing, request canonicalization, RFC 8785 serialization, context fingerprints, `Decision` and `ServeVeto` |
+| `semgate-proxy` | Placeholder for the M1 proxy |
+
 ## Roadmap
 
 | Milestone | Scope |
 |---|---|
-| M0 | Rust workspace, request canonicalization and context fingerprinting, with property tests |
+| M0 ✅ | Rust workspace, request canonicalization and context fingerprinting, with property tests |
 | M1 | OpenAI-compatible proxy with an exact-match cache, `ServeVeto` plumbing, metrics and streaming replay |
 | M2 | Embeddings, per-partition retrieval, a fixed-threshold baseline and an evaluation harness |
 | M3 | Calibrated risk model, threshold selection with a false-hit bound, shadow sampling and a circuit breaker |

@@ -1,0 +1,23 @@
+{
+  "api": "chat",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "What is in this picture?"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/photo.jpg"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

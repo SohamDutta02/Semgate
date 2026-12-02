@@ -1,0 +1,51 @@
+{
+  "api": "responses",
+  "tenant": "acme",
+  "scope": "analysts",
+  "body": {
+    "model": "gpt-6.2-astra",
+    "instructions": "Return JSON only.",
+    "reasoning": {
+      "effort": "high"
+    },
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "answer"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "input": [
+      {
+        "role": "user",
+        "content": "Summarize our refund policy for EU customers."
+      },
+      {
+        "role": "assistant",
+        "content": "{\"answer\": \"Refunds within 14 days.\"}"
+      },
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "And for digital goods?"
+          }
+        ]
+      }
+    ]
+  }
+}

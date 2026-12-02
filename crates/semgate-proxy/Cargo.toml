@@ -1,0 +1,14 @@
+[package]
+name = "semgate-proxy"
+description = "OpenAI-compatible proxy for Semgate (arrives in milestone M1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

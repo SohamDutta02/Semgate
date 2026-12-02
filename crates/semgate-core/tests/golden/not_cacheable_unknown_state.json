@@ -1,0 +1,8 @@
+{
+  "api": "responses",
+  "body": {
+    "model": "gpt-6.1-sol",
+    "previous_response_id": "resp_abc123",
+    "input": "And in blue?"
+  }
+}

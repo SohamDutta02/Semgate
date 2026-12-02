@@ -1,0 +1,5 @@
+context=8c3ae359613819f69bfc43c9449462044e6d7098ab98b7e811c1166b5f21271b
+query_key=533e4997d918614850cb639417778a0ccbff29061a937c2a266c9ea4e3a370b2
+query="Is this charger compatible with my laptop?"
+temperature=sampled
+output_limit=none
