@@ -42,6 +42,11 @@ pub enum ServeVeto {
     NotCacheable(NotCacheableReason),
     /// The client or route policy asked to skip the cache.
     Bypass,
+    /// A Responses API request asks the provider to store the response
+    /// (`store` unset or `true`). A cached answer would carry an ID the
+    /// provider has never seen, so a later `previous_response_id` call to the
+    /// provider would fail. Such requests are recorded but never served.
+    StoreRequested,
     /// The live false-hit bound for this route exceeds its target.
     CircuitOpen,
     // Lookup
@@ -94,6 +99,7 @@ impl ServeVeto {
         match self {
             ServeVeto::NotCacheable(_) => "not_cacheable",
             ServeVeto::Bypass => "bypass",
+            ServeVeto::StoreRequested => "store_requested",
             ServeVeto::CircuitOpen => "circuit_open",
             ServeVeto::NoPartition => "no_partition",
             ServeVeto::NoCandidate => "no_candidate",

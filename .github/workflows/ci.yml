@@ -33,3 +33,24 @@ jobs:
         run: cargo test --workspace
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
+
+  sdk-smoke:
+    name: OpenAI SDK smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: cargo build -p semgate-proxy --bin semgate-proxy --example mock_upstream
+      - name: Install the OpenAI SDK
+        run: pip install openai
+      - name: Run the proxy against the mock upstream
+        run: |
+          ./target/debug/examples/mock_upstream 127.0.0.1:8001 &
+          ./target/debug/semgate-proxy --upstream http://127.0.0.1:8001 --listen 127.0.0.1:8080 &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 0.2; done
+          python scripts/smoke.py --model mock-model

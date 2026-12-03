@@ -81,7 +81,7 @@ The cost is a lower hit rate. Multi-turn hits only happen when histories are ide
 
 ### 3.4 Stateful Responses API requests
 
-When a request uses `previous_response_id`, the client does not resend the history. Semgate keeps a map from each response ID it has proxied to that response's context fingerprint. The new fingerprint is then `H(previous fingerprint, new input items)`, which costs time proportional to the new turn only. If Semgate has never seen the referenced response ID, the request is `NotCacheable(UnknownState)`.
+When a request uses `previous_response_id`, the client does not resend the history. Semgate keeps a bounded map from each response ID it has proxied to a **conversation state**: `H(context fingerprint, query key, output items)`, with item `id` fields removed so that two responses with the same content lead to the same state. The follow-up request's fingerprint includes that state in place of the response ID, which costs time proportional to the new turn only. If Semgate has never seen the referenced response ID, the request is `NotCacheable(UnknownState)`.
 
 ### 3.5 Cacheability (stage 0)
 
@@ -219,6 +219,7 @@ pub enum ServeVeto {
     // Before lookup
     NotCacheable(NotCacheableReason),
     Bypass,                 // the client or route policy asked to skip the cache
+    StoreRequested,         // a Responses API request with `store` unset or true (§10.1)
     CircuitOpen,            // the live false-hit bound for this route exceeds α
     // Lookup
     NoPartition,            // no entry shares this context fingerprint
@@ -269,6 +270,19 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
    - **vLLM Semantic Router** already has a semantic-cache stage. Semgate's calibrated gate and `ServeVeto` could be offered as a backend for it.
    - **NVIDIA Dynamo 1.6** has a request-classifier hook that could host the decision inside the router, and its KV relay can supply the warm-prefix signal for the cost model.
    - **llm-d's** prefix-cache index can supply the same warm-prefix signal.
+
+### 10.1 The M1 proxy
+
+`semgate-proxy` is the standalone mode. It serves exact repeats only; semantic matching arrives in M2.
+
+- **Routes.** `POST /v1/chat/completions` and `POST /v1/responses` go through the cache. Every other route is forwarded unchanged. `/metrics` serves Prometheus metrics and `/healthz` a liveness check.
+- **Callers.** In `passthrough` mode (the default) each distinct client API key is its own tenant, identified by a digest of the key, and the client's own key is forwarded upstream. In `keys` mode, callers must present a configured key that maps to a tenant and scope, and the proxy calls upstream with its own key.
+- **Client directives.** `x-semgate-cache: bypass` or `Cache-Control: no-store` skips the cache entirely. `x-semgate-cache: refresh` or `Cache-Control: no-cache` skips serving but stores the new answer.
+- **What is stored.** Only answers that finished normally: Chat Completions with one choice, `finish_reason: "stop"`, text content and no tool calls or refusal; Responses with `status: "completed"` and only message (text) and reasoning output items. Token usage must be present, so the output-limit guard always has a length to check. Answers larger than `max_response_bytes` are not stored.
+- **What a hit returns.** The stored body, unchanged except for a fresh `id` and timestamp; for the Responses API, also `store: false` and the new request's echoed fields (`metadata`, `temperature` and so on). `usage` keeps the original counts. The tokens saved are reported in `x-semgate-saved-input-tokens` and `x-semgate-saved-output-tokens`, and `x-semgate-decision: serve` marks the hit.
+- **The `store` rule.** A Responses API request with `store` unset or `true` is never served (`StoreRequested`). A cached answer would carry an ID the provider never stored, so a later `previous_response_id` call that missed the cache would fail at the provider. Such requests are still recorded, so the same request with `store: false` can be served.
+- **Streaming.** On a streamed miss, the proxy forwards upstream events one by one as they complete, while assembling the full answer. For Chat Completions it asks upstream for a usage chunk (`stream_options.include_usage`) and drops that chunk again if the client did not ask for it. The answer is stored before the client's stream closes, so an immediate retry is already a hit. If the client disconnects, the upstream stream is dropped and nothing is stored. A hit on a streaming request is replayed as the event sequence the API would have sent: `chat.completion.chunk` deltas ending in `[DONE]`, or typed Responses events ending in `response.completed`.
+- **Verification.** Integration tests run the proxy against an in-process mock upstream. `scripts/smoke.py` checks, with the official OpenAI Python SDK, that hits and replayed streams parse for both APIs; replayed events also pass the SDK's strict schema validation.
 
 ## 11. Threat model
 
