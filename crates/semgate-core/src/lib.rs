@@ -34,6 +34,10 @@ mod fingerprint;
 pub mod jcs;
 mod normalize;
 mod request;
+pub mod response;
+pub mod sse;
+mod state;
+mod store;
 mod strict;
 
 pub use decision::{ContradictionKind, Decision, EntryId, NotCacheableReason, ServeVeto};
@@ -42,6 +46,8 @@ pub use fingerprint::{
     fingerprint_request, query_key,
 };
 pub use request::{
-    Api, CanonicalRequest, ConversationStateResolver, NoConversationState, RoutePolicy,
-    TemperatureBucket, canonicalize, canonicalize_value,
+    Api, CanonicalRequest, ConversationStateResolver, NoConversationState, RequestFlags,
+    RoutePolicy, TemperatureBucket, canonicalize, canonicalize_value,
 };
+pub use state::{ConversationStates, conversation_state};
+pub use store::{ExactStore, Lookup, StoreConfig, StoreStats, StoredResponse};

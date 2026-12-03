@@ -156,6 +156,25 @@ pub struct CanonicalRequest {
     pub output_limit: Option<u64>,
     /// State of the conversation this request continues, if any.
     pub state: Option<ConversationState>,
+    /// Flags read from the request that do not enter the key but that the
+    /// proxy needs to answer it.
+    pub flags: RequestFlags,
+}
+
+/// Request settings outside the fingerprint that shape how a response is
+/// delivered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestFlags {
+    /// The `model` the request names.
+    pub model: Option<String>,
+    /// The client asked for a server-sent-event stream.
+    pub stream: bool,
+    /// Chat Completions: the client asked for a final usage chunk
+    /// (`stream_options.include_usage`).
+    pub include_usage: bool,
+    /// The request's `store` value, if set. For the Responses API an unset
+    /// value means `true`.
+    pub store: Option<bool>,
 }
 
 /// Parse `body` strictly and canonicalize it.
@@ -197,6 +216,16 @@ pub fn canonicalize_value(
     let output_limit = OUTPUT_LIMIT_FIELDS
         .iter()
         .find_map(|k| obj.get(*k).and_then(Value::as_u64));
+    let flags = RequestFlags {
+        model: obj.get("model").and_then(Value::as_str).map(str::to_owned),
+        stream: obj.get("stream").and_then(Value::as_bool) == Some(true),
+        include_usage: obj
+            .get("stream_options")
+            .and_then(|o| o.get("include_usage"))
+            .and_then(Value::as_bool)
+            == Some(true),
+        store: obj.get("store").and_then(Value::as_bool),
+    };
 
     for key in DROPPED_FIELDS
         .iter()
@@ -223,6 +252,7 @@ pub fn canonicalize_value(
         temperature,
         output_limit,
         state,
+        flags,
     })
 }
 
