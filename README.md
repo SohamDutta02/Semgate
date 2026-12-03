@@ -4,7 +4,7 @@
 
 Semgate sits in front of an LLM endpoint. For each request it decides whether a stored response can be returned instead of calling the model. When the answer is no, it records exactly why.
 
-> **Status: early development.** Milestone M0 (request canonicalization and context fingerprinting) is implemented; the proxy arrives in M1.
+> **Status: early development.** Milestones M0 and M1 are implemented: a working OpenAI-compatible proxy that serves *exact* repeats from cache. Semantic matching arrives in M2.
 > The full design is in [`docs/DESIGN.md`](docs/DESIGN.md), and the milestone plan is at the end of it. Nothing in Semgate needs a GPU (see §12.1).
 
 ## Why this exists
@@ -52,9 +52,29 @@ flowchart LR
     B --> A[Admission and insert]
 ```
 
-## Building
+## Quick start
 
-Requires a recent stable Rust toolchain (edition 2024). Works the same on Linux, macOS and Windows.
+Requires a recent stable Rust toolchain (edition 2024). Works the same on Linux, macOS and Windows, with no GPU, Docker or API key.
+
+```sh
+# 1. A deterministic mock OpenAI-compatible upstream on 127.0.0.1:8001
+cargo run -p semgate-proxy --example mock_upstream
+
+# 2. The proxy on 127.0.0.1:8080, in front of it
+cargo run -p semgate-proxy -- --upstream http://127.0.0.1:8001
+
+# 3. Ask the same question twice
+curl -si http://127.0.0.1:8080/v1/chat/completions -H "content-type: application/json" \
+  -d '{"model":"mock-model","messages":[{"role":"user","content":"How do I reset my password?"}]}'
+```
+
+The first reply carries `x-semgate-decision: miss` and `x-semgate-veto: no_partition`; the second carries `x-semgate-decision: serve` and the tokens it saved. Point any OpenAI SDK at `http://127.0.0.1:8080/v1` instead of curl, or point the proxy at a real upstream (the llm-d inference simulator, vLLM, SGLang or a hosted API). `scripts/smoke.py` checks the whole flow with the official OpenAI Python SDK.
+
+For anything beyond the defaults, copy [`semgate.example.toml`](semgate.example.toml) and run `semgate-proxy --config semgate.toml`. It covers the cache limits, read-only tools, and `keys` auth mode, where each client key maps to a tenant and scope.
+
+What the proxy does on a miss, a hit and a stream, and which answers it stores, is described in [DESIGN.md §10.1](docs/DESIGN.md#101-the-m1-proxy). Clients can opt out per request with `Cache-Control: no-store` or `x-semgate-cache: bypass`. Metrics are at `/metrics`.
+
+## Building and testing
 
 ```sh
 cargo test --workspace          # unit, property, RFC 8785 and golden tests
@@ -72,14 +92,15 @@ It prints the context fingerprint, the query key, the extracted question and the
 | Crate | Contents |
 |---|---|
 | `semgate-core` | Strict parsing, request canonicalization, RFC 8785 serialization, context fingerprints, `Decision` and `ServeVeto` |
-| `semgate-proxy` | Placeholder for the M1 proxy |
+| `semgate-core` (M1 additions) | In-memory exact-match store with TTL, LRU and model-revision guards; conversation states for `previous_response_id`; response admission, stream assembly and replay |
+| `semgate-proxy` | The OpenAI-compatible proxy: auth modes, cache directives, streaming tee, Prometheus metrics; plus a mock upstream example |
 
 ## Roadmap
 
 | Milestone | Scope |
 |---|---|
 | M0 ✅ | Rust workspace, request canonicalization and context fingerprinting, with property tests |
-| M1 | OpenAI-compatible proxy with an exact-match cache, `ServeVeto` plumbing, metrics and streaming replay |
+| M1 ✅ | OpenAI-compatible proxy with an exact-match cache, `ServeVeto` plumbing, metrics and streaming replay |
 | M2 | Embeddings, per-partition retrieval, a fixed-threshold baseline and an evaluation harness |
 | M3 | Calibrated risk model, threshold selection with a false-hit bound, shadow sampling and a circuit breaker |
 | M4 | Verify tier, and a cost model that uses provider pricing and a warm-prefix signal |

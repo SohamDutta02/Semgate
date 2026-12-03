@@ -1,0 +1,46 @@
+# Example configuration for semgate-proxy.
+#
+#   semgate-proxy --config semgate.toml
+#
+# Every section except [upstream] is optional; the values shown are the
+# defaults unless marked otherwise.
+
+[server]
+listen = "127.0.0.1:8080"
+max_request_bytes = 33554432          # 32 MiB
+
+[upstream]
+# Any OpenAI-compatible server. A trailing /v1 is ignored.
+#   https://api.openai.com
+#   http://127.0.0.1:8001             (cargo run -p semgate-proxy --example mock_upstream)
+#   http://127.0.0.1:8000             (llm-d inference simulator, vLLM, SGLang)
+base_url = "http://127.0.0.1:8001"    # not a default: required
+# The proxy's own upstream key, used in "keys" auth mode (and in
+# "passthrough" mode when a client sends no key). Prefer api_key_env.
+# api_key_env = "OPENAI_API_KEY"
+timeout_secs = 600
+
+[cache]
+enabled = true
+ttl_secs = 3600                       # 0 disables expiry
+max_entries = 100000
+max_bytes = 268435456                 # 256 MiB of stored responses
+max_response_bytes = 1048576          # larger answers are never stored
+conversation_states = 100000          # Responses API IDs remembered for previous_response_id
+# Tools that only read data. Requests exposing any other tool are not cached
+# unless tool_choice is "none".
+read_only_tools = []
+
+[auth]
+# "passthrough": each client API key is its own tenant, and the client's key
+#                is forwarded upstream. Good for local use.
+# "keys":        clients must present a key listed below; the proxy calls
+#                upstream with its own key.
+mode = "passthrough"
+
+# Used in "keys" mode. Prefer key_env over an inline key.
+# [[auth.clients]]
+# key_env = "SEMGATE_KEY_ACME_SUPPORT"
+# tenant = "acme"
+# scope = "support"
+# read_only_tools = ["lookup_order", "search_docs"]
