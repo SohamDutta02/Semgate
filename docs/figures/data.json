@@ -1,0 +1,18 @@
+{
+  "_comment": "Measured values shown in the README figures. Counts that can be read from the source (tests, vetoes, golden cases) are computed by gen_figures.py instead and do not belong here.",
+  "bench": {
+    "full_pipeline_us": 82.4,
+    "hash_us": 16.7,
+    "sha256_baseline_us": 16.4,
+    "request_kb": 30.8,
+    "machine": "2-vCPU Intel Xeon @ 2.30 GHz cloud VM (SHA extensions), release profile",
+    "command": "cargo bench -p semgate-core",
+    "date": "2026-12-04"
+  },
+  "e2e_repeat_runs": 10,
+  "sdk": {
+    "package": "openai (Python)",
+    "version": "3.63.0",
+    "date": "2026-12-03"
+  }
+}
