@@ -17,3 +17,11 @@ missing_docs = "warn"
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+
+# One codegen unit plus thin LTO: the hot path (parse, canonicalize, hash)
+# spans several modules, and default codegen-unit splitting made benchmark
+# results depend on unrelated code (M1 added modules and the M0 pipeline
+# looked 15-20% slower until this was set). `cargo bench` inherits this.
+[profile.release]
+codegen-units = 1
+lto = "thin"

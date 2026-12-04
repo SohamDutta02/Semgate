@@ -260,7 +260,7 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 - **Streaming replay.** Cached responses are stored as final content plus usage, and replayed as SSE chunks when the client asked to stream.
 - **Response headers.** `x-semgate-decision` (serve, verify or miss), `x-semgate-veto` and `x-semgate-risk`.
 - **Performance targets.** Fingerprinting a 32 KB canonical request well under 100 µs with SHA hardware extensions. Decision overhead, excluding embedding, under 1 ms p50 and 5 ms p99.
-- **Measured in M0** (`cargo bench -p semgate-core`, ~31 KB chat request, 2-vCPU cloud Xeon with SHA extensions): hashing the canonical context takes about 17 µs, the same as raw SHA-256 over those bytes. The full pipeline (strict parse, canonicalization, NFC, RFC 8785 serialization and hashing) takes about 88 µs.
+- **Measured** (`cargo bench -p semgate-core`, 30.8 KB chat request, 2-vCPU cloud Xeon with SHA extensions, release profile with one codegen unit and thin LTO, December 2026): hashing the canonical context takes 16.7 µs, the same as raw SHA-256 over those bytes (16.4 µs). The full pipeline (strict parse, canonicalization, NFC, RFC 8785 serialization and hashing) takes 82.4 µs. Without the single codegen unit, results moved by 15–20% with unrelated code changes.
 
 ## 10. Deployment modes
 

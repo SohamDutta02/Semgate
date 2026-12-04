@@ -1,99 +1,151 @@
 # Semgate
 
-**Verified response reuse for LLM serving.**
+<p align="center">
+  <img src="docs/figures/hero-overview.svg" alt="Semgate overview: exact context fingerprinting, enumerated miss reasons, an OpenAI-compatible proxy for Chat Completions and Responses, and a planned calibrated serve/verify/miss gate" width="100%"/>
+</p>
 
-Semgate sits in front of an LLM endpoint. For each request it decides whether a stored response can be returned instead of calling the model. When the answer is no, it records exactly why.
+Semgate is a response cache for LLM serving. For each request it decides whether a stored answer can be returned instead of calling the model, and every time it says no it records an enumerated reason (`ServeVeto`). It is written in Rust and runs as an OpenAI-compatible proxy in front of any OpenAI-compatible server: OpenAI, vLLM, SGLang or an llm-d gateway. Requests are keyed by a SHA-256 fingerprint of everything except the user's final question: tenant, access scope, model, system prompt, tools and every earlier turn, serialized with an in-repo [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonicalizer. Two requests share cache entries only if those bytes are identical, so cross-tenant and cross-context reuse cannot happen by construction. Fingerprinting a 30.8 KB request takes 82 µs end to end, of which hashing is 16.7 µs.
 
-> **Status: early development.** Milestones M0 and M1 are implemented: a working OpenAI-compatible proxy that serves *exact* repeats from cache. Semantic matching arrives in M2.
-> The full design is in [`docs/DESIGN.md`](docs/DESIGN.md), and the milestone plan is at the end of it. Nothing in Semgate needs a GPU (see §12.1).
+> **Status — read first:** Milestones M0 and M1 are shipped: canonicalization, fingerprinting, and a proxy that serves **exact** repeats. Semantic matching (serving a stored answer to a *similar* question), calibration, the verifier and the poisoning defenses are designed in [docs/DESIGN.md](docs/DESIGN.md) but not built, so **there are no hit-rate, false-hit-rate or cost-saving numbers yet**. The proxy has been tested against an in-process mock upstream and the official OpenAI Python SDK, not against a provider under production traffic. Benchmark timings come from one 2-vCPU cloud VM.
 
-## Why this exists
+---
 
-Reusing *input* work is now a default feature of serving stacks:
+## Try It in a Minute
 
-- Hosted APIs discount repeated prompt prefixes automatically. On OpenAI's GPT-5.6 and later models, cached reads cost 5–10% of the normal input rate depending on the model, and 30-minute cache writes cost 1.25× ([OpenAI docs](https://developers.openai.com/api/docs/guides/prompt-caching)).
-- Self-hosted stacks route requests by KV locality and session: llm-d 1.0, NVIDIA Dynamo 1.6, vLLM's KV offloading connectors and SGLang HiCache.
-
-Prefix caching still generates every output token. Output tokens cost several times more than input tokens (GPT-6.1 Sol lists $2 input and $10 output per 1M tokens), and decoding dominates latency. A semantic cache skips both. That is only worth doing if wrong answers are rare, bounded and explainable.
-
-Most LLM gateways already ship a semantic cache that embeds the prompt and serves a stored answer when cosine similarity clears a threshold. Recent work shows that similarity alone does not make a cached answer valid:
-
-- In multi-turn chats, the similarity of the request and history predicts poorly whether reuse is acceptable (AUC 0.62–0.74) ([Atalar et al., 2026](https://arxiv.org/abs/2611.01077)).
-- Safety-relevant conditions such as authorization, tool state, freshness and privacy scope have to be checked separately from retrieval ([SafeCache, 2026](https://arxiv.org/abs/2611.10418)).
-- An attacker can poison a semantic cache with a near-paraphrase of a common question ([Zhang et al., 2026](https://arxiv.org/abs/2609.35908)).
-
-Semgate is designed around these findings.
-
-## The design at a glance
-
-| Idea | What it means |
-|---|---|
-| **Exact context binding** | Everything except the user's latest question is canonicalized and hashed with SHA-256: tenant, access scope, model, decoding parameters, system prompt, tool schemas, tool results and prior turns. Semantic matching only runs inside a partition of identical contexts, so a cross-tenant or cross-context hit cannot happen. |
-| **Calibrated three-way gate** | Each candidate gets a calibrated probability that reusing it would be unacceptable. The gate then returns **Serve**, **Verify** (a cheap check by a small model) or **Miss**. |
-| **Cost-aware thresholds** | The serve threshold weighs the expected saving against the cost of a wrong answer, under a hard cap on the false-hit rate. When the backend's prefix cache is warm, a miss is cheap, so the bar for serving rises. |
-| **`ServeVeto`** | Every decision not to serve carries an enumerated reason, such as stale, contradiction, suspected poison, risk above threshold or circuit open. Each reason maps to an action on the cache entry: keep, demote or evict. |
-| **Rust hot path** | Semgate hashes the context first and only embeds the query if a matching partition exists. Small partitions are scanned with SIMD; large ones use HNSW. The target decision overhead, excluding the embedding call, is under 1 ms p50. |
-| **Plugin, not gateway** | Semgate runs as an OpenAI-compatible proxy, or as an Envoy `ext_proc` filter in front of an inference gateway such as llm-d or the Gateway API Inference Extension. |
-
-```mermaid
-flowchart LR
-    C[Client request] --> F[Fingerprint context<br/>SHA-256]
-    F -->|no partition| M[Miss]
-    F -->|partition exists| E[Embed query]
-    E --> K[Top-k candidates]
-    K --> G[Hard guards<br/>freshness · contradiction · poison]
-    G --> R[Calibrated risk<br/>+ cost model]
-    R -->|low risk| S[Serve cached response]
-    R -->|uncertain| V[Verify with small model]
-    R -->|high risk| M
-    V -->|accept| S
-    V -->|reject| M
-    M --> B[LLM backend]
-    B --> A[Admission and insert]
-```
-
-## Quick start
-
-Requires a recent stable Rust toolchain (edition 2024). Works the same on Linux, macOS and Windows, with no GPU, Docker or API key.
+Nothing to install beyond Rust (and Python for the SDK check): no GPU, no Docker, no API key. The same commands work in PowerShell.
 
 ```sh
-# 1. A deterministic mock OpenAI-compatible upstream on 127.0.0.1:8001
-cargo run -p semgate-proxy --example mock_upstream
+# terminal 1: a deterministic mock OpenAI-compatible upstream on 127.0.0.1:8001
+cargo run --release -p semgate-proxy --example mock_upstream
 
-# 2. The proxy on 127.0.0.1:8080, in front of it
-cargo run -p semgate-proxy -- --upstream http://127.0.0.1:8001
+# terminal 2: the proxy on 127.0.0.1:8080, in front of it
+cargo run --release -p semgate-proxy -- --upstream http://127.0.0.1:8001
 
-# 3. Ask the same question twice
-curl -si http://127.0.0.1:8080/v1/chat/completions -H "content-type: application/json" \
-  -d '{"model":"mock-model","messages":[{"role":"user","content":"How do I reset my password?"}]}'
+# terminal 3: each flow twice, through the official OpenAI SDK
+pip install openai
+python scripts/smoke.py
 ```
 
-The first reply carries `x-semgate-decision: miss` and `x-semgate-veto: no_partition`; the second carries `x-semgate-decision: serve` and the tokens it saved. Point any OpenAI SDK at `http://127.0.0.1:8080/v1` instead of curl, or point the proxy at a real upstream (the llm-d inference simulator, vLLM, SGLang or a hosted API). `scripts/smoke.py` checks the whole flow with the official OpenAI Python SDK.
-
-For anything beyond the defaults, copy [`semgate.example.toml`](semgate.example.toml) and run `semgate-proxy --config semgate.toml`. It covers the cache limits, read-only tools, and `keys` auth mode, where each client key maps to a tenant and scope.
-
-What the proxy does on a miss, a hit and a stream, and which answers it stores, is described in [DESIGN.md §10.1](docs/DESIGN.md#101-the-m1-proxy). Clients can opt out per request with `Cache-Control: no-store` or `x-semgate-cache: bypass`. Metrics are at `/metrics`.
-
-## Building and testing
-
-```sh
-cargo test --workspace          # unit, property, RFC 8785 and golden tests
-cargo bench -p semgate-core     # fingerprinting cost for a ~31 KB request
+```text
+PASS  chat              miss then serve
+PASS  chat stream       miss then serve
+PASS  responses         miss then serve
+PASS  responses stream  miss then serve
+all checks passed
 ```
 
-Fingerprint a request body from a file or standard input:
+The headers tell the story. With `curl` (bash), the same request twice, then one that cannot be cached:
 
-```sh
-cargo run -p semgate-core --example fingerprint -- chat request.json --tenant acme --scope support
+```text
+$ curl -si localhost:8080/v1/chat/completions -H "content-type: application/json" \
+    -d '{"model":"mock-model","messages":[{"role":"user","content":"How do I reset my password?"}]}'
+x-semgate-decision: miss
+x-semgate-veto: no_partition
+
+$ # same request again
+x-semgate-decision: serve
+x-semgate-saved-input-tokens: 9
+x-semgate-saved-output-tokens: 16
+
+$ # with "n": 2
+x-semgate-decision: miss
+x-semgate-veto: not_cacheable:multiple_choices
 ```
 
-It prints the context fingerprint, the query key, the extracted question and the canonical context, or the reason the request is not cacheable.
+To put it in front of a real server, pass `--upstream https://api.openai.com` (or your vLLM, SGLang or llm-d address), or copy [`semgate.example.toml`](semgate.example.toml) for cache limits, read-only tools and `keys` auth mode, where each client key maps to a tenant and scope.
 
-| Crate | Contents |
-|---|---|
-| `semgate-core` | Strict parsing, request canonicalization, RFC 8785 serialization, context fingerprints, `Decision` and `ServeVeto` |
-| `semgate-core` (M1 additions) | In-memory exact-match store with TTL, LRU and model-revision guards; conversation states for `previous_response_id`; response admission, stream assembly and replay |
-| `semgate-proxy` | The OpenAI-compatible proxy: auth modes, cache directives, streaming tee, Prometheus metrics; plus a mock upstream example |
+---
+
+## What M1 Does
+
+### 1. Bind the Context, Not Just the Question
+
+<p align="center">
+  <img src="docs/figures/fingerprint-anatomy.svg" alt="Anatomy of a fingerprint on tests/golden/chat_basic.json: each field is context, query, temperature bucket, output-limit guard or dropped; the hashed fields and the resulting context fingerprint and query key" width="100%"/>
+</p>
+
+Every top-level field of a request is handled by exactly one rule. It stays in the context, becomes the query, collapses into a temperature bucket (`deterministic` or `sampled`), moves to the output-limit guard, or is dropped (`user`, `metadata`, `stream`, `store` and similar). **Fields Semgate does not recognize stay in the key**, so a new API parameter can make the cache stricter than necessary but never silently ignored. Bodies with duplicate JSON keys are refused, because Semgate and the upstream might read different values from them. Equivalent spellings share a key: key order, whitespace, escapes, Unicode NFC and NFD, string content and text parts, Responses string and item input. This is checked by property tests over generated requests and pinned by [golden fingerprints](crates/semgate-core/tests/golden). The figure shows a real one.
+
+### 2. Every Miss Explains Itself
+
+<p align="center">
+  <img src="docs/figures/veto-ledger.svg" alt="ServeVeto ledger: 17 veto reasons grouped by stage, 8 produced by shipping code today and the rest marked with the milestone that adds them" width="100%"/>
+</p>
+
+Each cacheable reply carries `x-semgate-decision` (`serve` or `miss`) and, on a miss, `x-semgate-veto`. The same labels feed `semgate_requests_total{api, decision, veto}` at `/metrics`. A low hit rate on a route can then be traced to a cause: unseen contexts (`no_partition`), new questions in a known context (`no_candidate`), stale entries, model revision changes, output limits, or requests that can never be cached (16 `not_cacheable` reasons, such as media by URL or a forced tool call). The ledger is generated from `decision.rs`. Which vetoes are marked live is read from the code that produces them.
+
+### 3. A Drop-in Proxy That Keeps Streams Intact
+
+<p align="center">
+  <img src="docs/figures/request-flow.svg" alt="M1 request flow: authenticate, canonicalize, fingerprint, exact lookup, then serve on a hit or forward and store on a miss; the planned semantic gate is shown as a dashed band" width="100%"/>
+</p>
+
+- **Both APIs, streamed or not.** `/v1/chat/completions` and `/v1/responses` go through the cache. Every other route passes through unchanged.
+- **Misses.** Upstream events are forwarded one by one as they complete, while the answer is assembled. The answer is stored *before* the client's stream closes, so an immediate retry is already a hit. For Chat Completions the proxy asks upstream for a usage chunk and drops it again if the client did not ask for one.
+- **Hits.** The stored body is returned with a fresh `id` and timestamp and the original `usage`. A streaming request gets the stored answer replayed as the events the API would have sent. Replayed events pass the OpenAI SDK's strict schema validation.
+- **What is stored.** Only answers that finished normally: one choice, `finish_reason: "stop"`, text content and token usage. Tool calls, refusals, truncated answers and larger-than-limit bodies are never stored.
+- **Responses API state.** A Responses request is served only with `store: false`. A cached answer carries an ID the provider never stored, so a later `previous_response_id` call that missed the cache would fail at the provider. Follow-ups that use `previous_response_id` are fingerprinted through a content digest of the earlier turn.
+- **Callers and opt-outs.** By default each client API key is its own tenant (`passthrough` mode). Clients can skip the cache per request with `Cache-Control: no-store` or `x-semgate-cache: bypass`, or skip serving but store the new answer with `refresh`.
+
+Details: [DESIGN.md §10.1](docs/DESIGN.md#101-the-m1-proxy).
+
+---
+
+## How It Compares
+
+The usual semantic cache embeds the prompt and serves a stored answer when cosine similarity clears a threshold. Semgate's goal is not a higher hit rate. It aims for hits that are bounded and explained.
+
+| Dimension | Typical embed-and-threshold cache | Semgate today (M1) | Semgate design (M2–M4) |
+|---|---|---|---|
+| What decides a hit | Similarity of the prompt (often with history) against one threshold | Byte-identical canonical context **and** question | Calibrated risk per candidate, under a false-hit bound α |
+| Earlier turns | Usually embedded together with the prompt | Hashed: must match exactly | Exact by default; learned relaxation only behind calibration |
+| Tenant isolation | Typically a metadata filter on the vector search | Separate partitions by construction | Same |
+| Why a request missed | Varies; often just hit or miss | Enumerated `ServeVeto` on every reply and metric | Same, plus the risk score |
+| Unknown request fields | Often outside the key | Kept in the key | Same |
+| **Where they win today** | Serve paraphrased questions now, on mature vector stores | **Exact repeats only**: a paraphrase misses | Not built yet |
+
+---
+
+## Measured Numbers
+
+| Quantity | Value | Evidence |
+|---|---|---|
+| Fingerprint, full pipeline (strict parse, canonicalize, NFC, RFC 8785, SHA-256), 30.8 KB chat request | **82.4 µs** (356 MiB/s) | `cargo bench -p semgate-core`, release profile, 2-vCPU Xeon VM |
+| Hashing alone, same request | **16.7 µs** (raw SHA-256 of the same bytes: 16.4 µs) | Same benchmark |
+| RFC 8785 conformance | All 24 RFC number vectors plus the RFC's string and sorting vectors; 2,000 random documents byte-identical to `serde_json_canonicalizer` | `crates/semgate-core/tests/jcs.rs` |
+| Fingerprint properties | 4 properties × 512 generated requests (spelling invariance, sensitivity to every context field) | `crates/semgate-core/tests/fingerprint.rs` |
+| Golden fingerprints | 11 recorded requests, including 4 that must not be cacheable | `crates/semgate-core/tests/golden/` |
+| Proxy end to end | 15 tests against an in-process mock upstream; 10 of 10 repeated runs stable | `crates/semgate-proxy/tests/proxy.rs` |
+| OpenAI SDK compatibility | Chat and Responses, JSON and streamed: miss then serve with identical answers; served bodies and replayed events pass the SDK's strict schema validation | `scripts/smoke.py --strict` (CI job) |
+| Whole suite | 68 tests on Linux and Windows | `cargo test --workspace`, GitHub Actions |
+
+---
+
+## Verification Stack & What the Checks Caught
+
+<p align="center">
+  <img src="docs/figures/evidence-stack.svg" alt="Seven verification layers from unit tests to CI, below an explicit boundary: semantic matching, calibration, verifier and poisoning defenses are not built and have no measurements" width="100%"/>
+</p>
+
+- **Stream-close race (M1).** On a streamed miss, the proxy first closed the client's stream and only then stored the answer, so a client retrying the instant its stream ended could miss the cache. Found in review after the tests passed. The answer is now stored before the stream closes.
+- **Fixture drift (M1).** Validating replayed Responses events against the OpenAI SDK's own types (`openai` 3.63.0) showed that the mock upstream omitted the newer `usage.input_tokens_details.cache_write_tokens` field. The fixture now matches the current API.
+- **Mutation spot-check (M0).** Disabling Unicode normalization makes three tests fail: two equivalence tests and the golden fingerprint for a request written in decomposed Unicode.
+- **Benchmark drift (this README).** After M1, the full pipeline looked 15–20% slower although the hot path barely changed. Measured against the M0 commit, the cause was how the compiler split the crate into code-generation units, not the code. The release profile now uses one codegen unit and thin LTO; both commits measure 82–84 µs.
+
+---
+
+## Limits
+
+- **Exact repeats only.** A paraphrased question misses (`no_candidate`) until M2.
+- **Exact history.** A multi-turn request hits only if every earlier turn is byte-identical after canonicalization, so agent traffic will see few hits before M2+.
+- **In-memory, per process.** The cache is lost on restart and not shared between replicas. The design shards partitions by fingerprint across replicas (DESIGN.md §9).
+- **Global capacity.** Eviction is least-recently-used across all tenants. Per-tenant budgets come later (DESIGN.md §7).
+- **Responses API.** Served only for `store: false` requests.
+- **Not stored.** Tool calls, refusals, truncated answers, built-in tool output and multiple choices.
+- **Timing side channel.** A hit returns faster than a miss, so within one tenant and scope a caller can infer that someone asked the same question (DESIGN.md §11).
+- **Measurements.** One VM for benchmarks, no load test of the proxy yet, and no runs against a hosted provider recorded here.
+
+---
 
 ## Roadmap
 
@@ -101,13 +153,32 @@ It prints the context fingerprint, the query key, the extracted question and the
 |---|---|
 | M0 ✅ | Rust workspace, request canonicalization and context fingerprinting, with property tests |
 | M1 ✅ | OpenAI-compatible proxy with an exact-match cache, `ServeVeto` plumbing, metrics and streaming replay |
-| M2 | Embeddings, per-partition retrieval, a fixed-threshold baseline and an evaluation harness |
+| M2 | Embeddings on the CPU, per-partition retrieval, a fixed-threshold baseline and an evaluation harness (vCache SemBenchmark, offline) |
 | M3 | Calibrated risk model, threshold selection with a false-hit bound, shadow sampling and a circuit breaker |
 | M4 | Verify tier, and a cost model that uses provider pricing and a warm-prefix signal |
 | M5 | Admission control, poisoning defenses and adversarial evaluation |
 | M6 | Envoy `ext_proc` mode, a demo in front of llm-d, and a results write-up |
 
-## Related work
+---
+
+## Building, Docs & Figures
+
+```sh
+cargo test --workspace          # unit, property, RFC 8785, golden and end-to-end tests
+cargo bench -p semgate-core     # fingerprinting cost
+cargo run -p semgate-core --example fingerprint -- chat request.json   # inspect one request's key
+```
+
+- **[docs/DESIGN.md](docs/DESIGN.md)**: the full design, covering the request model (§3), decision pipeline (§4), cost model (§5), calibration and guarantees (§6), insert path and poisoning defense (§7), `ServeVeto` (§8), hot path (§9), deployment modes and the M1 proxy (§10), threat model (§11), evaluation plan and running without a GPU (§12), and milestones (§13).
+- **Figures.** Every SVG here is generated by [`docs/figures/gen_figures.py`](docs/figures/gen_figures.py). Counts are read from the source: veto lists, which vetoes are live, test counts, golden cases and the example fingerprint. Measured timings live in [`docs/figures/data.json`](docs/figures/data.json) with their provenance. CI runs `gen_figures.py --check`, so a figure that disagrees with the code fails the build.
+- **[`semgate.example.toml`](semgate.example.toml)**: every proxy setting with its default. **[`scripts/smoke.py`](scripts/smoke.py)**: the SDK check above, usable against any upstream.
+
+| Crate | Contents |
+|---|---|
+| `semgate-core` | Strict parsing, canonicalization, RFC 8785 serialization, fingerprints, `Decision` and `ServeVeto`, the exact-match store, conversation states, response admission, stream assembly and replay |
+| `semgate-proxy` | The OpenAI-compatible proxy (auth modes, cache directives, streaming tee, Prometheus metrics) and the mock upstream example |
+
+## Related Work
 
 - vCache: verified semantic prompt caching with per-embedding thresholds ([arXiv 2502.03771](https://arxiv.org/abs/2502.03771), ICLR 2026)
 - SafeCache: safety-conditioned cache routing ([arXiv 2611.10418](https://arxiv.org/abs/2611.10418))
