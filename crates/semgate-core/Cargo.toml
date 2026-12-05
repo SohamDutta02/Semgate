@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["llm", "cache", "semantic-cache", "openai", "fingerprint"]
+categories = ["caching", "web-programming"]
 
 [dependencies]
 ryu-js = "1.0.4"
