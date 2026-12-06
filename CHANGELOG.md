@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to Semgate. Versions follow the milestones in
+[docs/DESIGN.md](docs/DESIGN.md) §13 until the first tagged release.
+
+## Unreleased
+
+### M1: exact-match proxy
+
+- `semgate-proxy`: an OpenAI-compatible proxy for `/v1/chat/completions` and
+  `/v1/responses` that serves exact repeats from cache and forwards every
+  other route unchanged.
+- In-memory store keyed by context fingerprint and query key, with
+  freshness, model-revision and output-limit guards and LRU eviction.
+- Streaming: misses are teed event by event and stored before the client's
+  stream closes; hits on streaming requests are replayed as events.
+- Responses API requests are served only with `store: false`;
+  `previous_response_id` follow-ups are fingerprinted through a content
+  digest of the earlier turn.
+- `passthrough` and `keys` auth modes, `Cache-Control` and
+  `x-semgate-cache` directives, decision and veto headers, Prometheus
+  metrics at `/metrics`.
+- A deterministic mock upstream, end-to-end tests, and `scripts/smoke.py`,
+  which checks the flow with the official OpenAI Python SDK (`--strict`
+  validates served bodies and replayed events against the SDK's types).
+
+### M0: canonicalization and fingerprinting
+
+- `semgate-core`: strict JSON parsing that rejects duplicate keys, the
+  query/context split, NFC normalization, an in-repo RFC 8785 serializer,
+  and domain-separated SHA-256 context fingerprints.
+- `Decision`, `ServeVeto` and `NotCacheableReason` types with stable labels.
+- RFC 8785 vectors, a cross-check against `serde_json_canonicalizer`,
+  property tests, golden fingerprints and a fingerprinting benchmark.
+
+### Project
+
+- README with generated figures (`docs/figures/gen_figures.py --check` runs
+  in CI), a status box, measured numbers and limits.
+- Release profile with one codegen unit and thin LTO.
+- CI on Linux and Windows, plus an OpenAI SDK smoke job.
