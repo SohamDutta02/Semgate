@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["llm", "proxy", "cache", "openai", "streaming"]
+categories = ["caching", "web-programming::http-server"]
 publish = false
 
 [dependencies]
