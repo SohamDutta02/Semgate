@@ -1,0 +1,5 @@
+# Stable Rust with the components CI uses (rustfmt, clippy).
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
