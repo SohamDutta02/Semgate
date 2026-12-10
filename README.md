@@ -117,7 +117,7 @@ The usual semantic cache embeds the prompt and serves a stored answer when cosin
 | Golden fingerprints | 11 recorded requests, including 4 that must not be cacheable | `crates/semgate-core/tests/golden/` |
 | Proxy end to end | 15 tests against an in-process mock upstream; 10 of 10 repeated runs stable | `crates/semgate-proxy/tests/proxy.rs` |
 | OpenAI SDK compatibility | Chat and Responses, JSON and streamed: miss then serve with identical answers; served bodies and replayed events pass the SDK's strict schema validation | `scripts/smoke.py --strict` (CI job) |
-| Whole suite | 68 tests on Linux and Windows | `cargo test --workspace`, GitHub Actions |
+| Whole suite | 75 tests on Linux and Windows | `cargo test --workspace`, GitHub Actions |
 
 ---
 

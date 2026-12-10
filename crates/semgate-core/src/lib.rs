@@ -30,7 +30,9 @@
 //! ```
 
 mod decision;
+pub mod embed;
 mod fingerprint;
+pub mod index;
 pub mod jcs;
 mod normalize;
 mod request;
@@ -41,10 +43,12 @@ mod store;
 mod strict;
 
 pub use decision::{ContradictionKind, Decision, EntryId, NotCacheableReason, ServeVeto};
+pub use embed::{EmbedError, Embedder, HashingEmbedder};
 pub use fingerprint::{
     Auth, ContextFingerprint, ConversationState, Fingerprinted, QueryKey, fingerprint,
     fingerprint_request, query_key,
 };
+pub use index::{FlatIndex, IndexError};
 pub use request::{
     Api, CanonicalRequest, ConversationStateResolver, NoConversationState, RequestFlags,
     RoutePolicy, TemperatureBucket, canonicalize, canonicalize_value,
