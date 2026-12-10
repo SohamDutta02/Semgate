@@ -5,6 +5,12 @@ All notable changes to Semgate. Versions follow the milestones in
 
 ## Unreleased
 
+### M2: semantic lookup (in progress)
+
+- `Embedder` trait for query embeddings, and `HashingEmbedder`: a
+  deterministic, dependency-free lexical baseline (signed feature hashing of
+  word unigrams and bigrams) for tests and the evaluation harness.
+
 ### M1: exact-match proxy
 
 - `semgate-proxy`: an OpenAI-compatible proxy for `/v1/chat/completions` and
