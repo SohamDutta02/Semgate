@@ -32,6 +32,7 @@
 mod decision;
 pub mod embed;
 mod fingerprint;
+pub mod index;
 pub mod jcs;
 mod normalize;
 mod request;
@@ -47,6 +48,7 @@ pub use fingerprint::{
     Auth, ContextFingerprint, ConversationState, Fingerprinted, QueryKey, fingerprint,
     fingerprint_request, query_key,
 };
+pub use index::{FlatIndex, IndexError};
 pub use request::{
     Api, CanonicalRequest, ConversationStateResolver, NoConversationState, RequestFlags,
     RoutePolicy, TemperatureBucket, canonicalize, canonicalize_value,

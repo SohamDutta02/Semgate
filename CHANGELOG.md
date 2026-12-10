@@ -10,6 +10,9 @@ All notable changes to Semgate. Versions follow the milestones in
 - `Embedder` trait for query embeddings, and `HashingEmbedder`: a
   deterministic, dependency-free lexical baseline (signed feature hashing of
   word unigrams and bigrams) for tests and the evaluation harness.
+- `FlatIndex`: exact top-k cosine search inside one partition, with vectors
+  in one contiguous row-major buffer, O(dims) removal and deterministic
+  tie-breaking by entry ID.
 
 ### M1: exact-match proxy
 
