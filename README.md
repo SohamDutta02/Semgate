@@ -153,7 +153,7 @@ The usual semantic cache embeds the prompt and serves a stored answer when cosin
 |---|---|
 | M0 ✅ | Rust workspace, request canonicalization and context fingerprinting, with property tests |
 | M1 ✅ | OpenAI-compatible proxy with an exact-match cache, `ServeVeto` plumbing, metrics and streaming replay |
-| M2 | Embeddings on the CPU, per-partition retrieval, a fixed-threshold baseline and an evaluation harness (vCache SemBenchmark, offline) |
+| M2 🚧 | In progress: `Embedder` trait, `HashingEmbedder` baseline and `FlatIndex` have landed. Remaining: embeddings on the CPU, per-partition retrieval, a fixed-threshold baseline and an evaluation harness (vCache SemBenchmark, offline) |
 | M3 | Calibrated risk model, threshold selection with a false-hit bound, shadow sampling and a circuit breaker |
 | M4 | Verify tier, and a cost model that uses provider pricing and a warm-prefix signal |
 | M5 | Admission control, poisoning defenses and adversarial evaluation |
