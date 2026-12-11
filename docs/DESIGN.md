@@ -255,7 +255,7 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 - **Stack.** Rust, with `tokio` and `hyper` for the proxy and `tonic` for the `ext_proc` gRPC service.
 - **Order of work.** Hashing (µs) → partition lookup in a sharded concurrent map → embedding (ms, the dominant cost, skipped when no partition exists) → scan → guards → risk scoring (µs).
 - **Embeddings.** A small encoder runs in-process via ONNX Runtime, or Semgate calls a remote embedding service. Embeddings are cached by the SHA-256 of the normalized query.
-- **Memory layout.** Each partition stores its vectors in one contiguous struct-of-arrays matrix, so SIMD dot products scan it quickly. Partitions above a few thousand entries switch to HNSW.
+- **Memory layout.** Each partition stores its vectors in one contiguous struct-of-arrays matrix, so SIMD dot products scan it quickly. Partitions above a few thousand entries switch to HNSW. The exact scan is implemented as `FlatIndex` in `semgate-core` (M2); HNSW is not built yet.
 - **Storage.** Entries live in memory, with snapshots to disk. For multi-replica deployments, partitions are sharded by fingerprint with consistent hashing, so each partition lives on exactly one replica.
 - **Streaming replay.** Cached responses are stored as final content plus usage, and replayed as SSE chunks when the client asked to stream.
 - **Response headers.** `x-semgate-decision` (serve, verify or miss), `x-semgate-veto` and `x-semgate-risk`.
