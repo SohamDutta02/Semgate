@@ -15,6 +15,9 @@ All notable changes to Semgate. Versions follow the milestones in
   tie-breaking by entry ID.
 - `CachedEmbedder`: wraps any `Embedder` with a bounded LRU cache keyed by
   query hash, so an exact repeat of a question is embedded once.
+- `FixedThreshold`: the embed-and-threshold baseline (serve the nearest entry
+  when its similarity clears one threshold), the reference point the
+  calibrated gate has to beat.
 
 ### M1: exact-match proxy
 

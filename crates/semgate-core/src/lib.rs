@@ -29,6 +29,7 @@
 //! println!("partition {}", fp.context);
 //! ```
 
+mod baseline;
 mod decision;
 pub mod embed;
 mod fingerprint;
@@ -42,6 +43,7 @@ mod state;
 mod store;
 mod strict;
 
+pub use baseline::{BaselineDecision, FixedThreshold};
 pub use decision::{ContradictionKind, Decision, EntryId, NotCacheableReason, ServeVeto};
 pub use embed::{CachedEmbedder, EmbedError, Embedder, HashingEmbedder};
 pub use fingerprint::{
