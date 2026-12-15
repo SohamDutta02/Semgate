@@ -13,6 +13,8 @@ All notable changes to Semgate. Versions follow the milestones in
 - `FlatIndex`: exact top-k cosine search inside one partition, with vectors
   in one contiguous row-major buffer, O(dims) removal and deterministic
   tie-breaking by entry ID.
+- `CachedEmbedder`: wraps any `Embedder` with a bounded LRU cache keyed by
+  query hash, so an exact repeat of a question is embedded once.
 
 ### M1: exact-match proxy
 

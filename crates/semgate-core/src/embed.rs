@@ -5,7 +5,11 @@
 //! [`HashingEmbedder`] gives a deterministic, dependency-free lexical
 //! embedding for tests and as a baseline in the evaluation harness.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::{QueryKey, query_key};
 
 /// Why a text could not be embedded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +133,98 @@ impl Embedder for HashingEmbedder {
     }
 }
 
+/// An [`Embedder`] with a bounded cache keyed by [`QueryKey`] (the SHA-256 of
+/// the normalized query), as DESIGN.md §9 describes: an exact repeat of a
+/// question is embedded once. The least recently used vector is dropped when
+/// the cache is full. Errors are not cached.
+pub struct CachedEmbedder<E> {
+    inner: E,
+    capacity: usize,
+    cache: Mutex<CacheInner>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    vectors: HashMap<QueryKey, (Arc<[f32]>, u64)>,
+    order: BTreeMap<u64, QueryKey>,
+    tick: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl<E: Embedder> CachedEmbedder<E> {
+    /// Wrap `inner`, keeping at most `capacity` vectors.
+    pub fn new(inner: E, capacity: usize) -> Self {
+        CachedEmbedder {
+            inner,
+            capacity,
+            cache: Mutex::new(CacheInner::default()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CacheInner> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Embed `text`, reusing the cached vector for an identical query.
+    pub fn embed_shared(&self, text: &str) -> Result<Arc<[f32]>, EmbedError> {
+        let key = query_key(text);
+        {
+            let mut cache = self.lock();
+            cache.tick += 1;
+            let tick = cache.tick;
+            if let Some((vector, old)) = cache.vectors.get_mut(&key) {
+                let (vector, old) = (Arc::clone(vector), std::mem::replace(old, tick));
+                cache.order.remove(&old);
+                cache.order.insert(tick, key);
+                cache.hits += 1;
+                return Ok(vector);
+            }
+            cache.misses += 1;
+        }
+        // Embed without holding the lock: a model call can be slow.
+        let vector: Arc<[f32]> = self.inner.embed(text)?.into();
+        if self.capacity > 0 {
+            let mut cache = self.lock();
+            cache.tick += 1;
+            let tick = cache.tick;
+            if let Some((_, old)) = cache.vectors.insert(key, (Arc::clone(&vector), tick)) {
+                cache.order.remove(&old);
+            }
+            cache.order.insert(tick, key);
+            while cache.vectors.len() > self.capacity {
+                let Some((_, oldest)) = cache.order.pop_first() else {
+                    break;
+                };
+                cache.vectors.remove(&oldest);
+            }
+        }
+        Ok(vector)
+    }
+
+    /// Cache hits and misses since creation.
+    pub fn stats(&self) -> (u64, u64) {
+        let cache = self.lock();
+        (cache.hits, cache.misses)
+    }
+}
+
+impl<E: Embedder> Embedder for CachedEmbedder<E> {
+    fn model_id(&self) -> &str {
+        self.inner.model_id()
+    }
+
+    fn dimensions(&self) -> usize {
+        self.inner.dimensions()
+    }
+
+    fn embed(&self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        self.embed_shared(text).map(|v| v.to_vec())
+    }
+}
+
 /// 64-bit FNV-1a: small, fast and stable across platforms and releases.
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -182,5 +278,35 @@ mod tests {
         let mut v = vec![3.0, 4.0];
         assert!(normalize(&mut v));
         assert_eq!(v, vec![0.6, 0.8]);
+    }
+
+    #[test]
+    fn cache_reuses_vectors_and_evicts_least_recently_used() {
+        let cached = CachedEmbedder::new(HashingEmbedder::new(32), 2);
+        let a = cached.embed_shared("reset my password").expect("embeds");
+        let again = cached.embed_shared("reset my password").expect("embeds");
+        assert!(Arc::ptr_eq(&a, &again));
+        cached.embed_shared("opening hours").expect("embeds");
+        cached.embed_shared("reset my password").expect("embeds"); // touch
+        cached.embed_shared("ship to canada").expect("embeds"); // evicts "opening hours"
+        cached.embed_shared("reset my password").expect("embeds");
+        assert_eq!(cached.stats(), (3, 3));
+        cached.embed_shared("opening hours").expect("embeds");
+        assert_eq!(cached.stats(), (3, 4));
+        assert_eq!(cached.model_id(), "semgate-hashing-v1-32");
+    }
+
+    #[test]
+    fn cache_does_not_store_errors() {
+        let cached = CachedEmbedder::new(HashingEmbedder::new(8), 4);
+        assert_eq!(
+            cached.embed_shared("?!").map(|_| ()),
+            Err(EmbedError::Empty)
+        );
+        assert_eq!(
+            cached.embed_shared("?!").map(|_| ()),
+            Err(EmbedError::Empty)
+        );
+        assert_eq!(cached.stats(), (0, 2));
     }
 }

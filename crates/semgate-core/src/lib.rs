@@ -43,7 +43,7 @@ mod store;
 mod strict;
 
 pub use decision::{ContradictionKind, Decision, EntryId, NotCacheableReason, ServeVeto};
-pub use embed::{EmbedError, Embedder, HashingEmbedder};
+pub use embed::{CachedEmbedder, EmbedError, Embedder, HashingEmbedder};
 pub use fingerprint::{
     Auth, ContextFingerprint, ConversationState, Fingerprinted, QueryKey, fingerprint,
     fingerprint_request, query_key,
