@@ -1,0 +1,242 @@
+//! Evaluation harness (milestone M2): replaying labeled queries through a
+//! gate, counting what it served and how often it was wrong, with an upper
+//! confidence bound on that error rate.
+
+use crate::EntryId;
+use crate::baseline::{BaselineDecision, FixedThreshold};
+use crate::embed::{EmbedError, Embedder};
+use crate::index::FlatIndex;
+
+/// A query and the class of answers that are correct for it. A served answer
+/// is correct when it was stored for a query of the same class, the
+/// convention vCache's SemBenchmark datasets use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabeledQuery {
+    /// The question text.
+    pub text: String,
+    /// Class of answers that are correct for it.
+    pub class: u64,
+}
+
+impl LabeledQuery {
+    /// Build a labeled query.
+    pub fn new(text: impl Into<String>, class: u64) -> Self {
+        LabeledQuery {
+            text: text.into(),
+            class,
+        }
+    }
+}
+
+/// Embed every query once, so several gates can be replayed on the same
+/// vectors.
+pub fn embed_all<E: Embedder>(
+    embedder: &E,
+    queries: &[LabeledQuery],
+) -> Result<Vec<Vec<f32>>, EmbedError> {
+    queries.iter().map(|q| embedder.embed(&q.text)).collect()
+}
+
+/// Replay `queries` in order through one partition with the fixed-threshold
+/// baseline. A served answer counts as correct when its stored class matches
+/// the query's class; every miss is inserted, as a cache would after calling
+/// the model. `vectors[i]` is the embedding of `queries[i]`.
+pub fn replay(
+    dims: usize,
+    gate: &FixedThreshold,
+    queries: &[LabeledQuery],
+    vectors: &[Vec<f32>],
+) -> Tally {
+    let mut index = FlatIndex::new(dims);
+    let mut classes: Vec<u64> = Vec::new();
+    let mut tally = Tally::default();
+    for (query, vector) in queries.iter().zip(vectors) {
+        let candidates = index.search(vector, 1).unwrap_or_default();
+        match gate.decide(&candidates) {
+            BaselineDecision::Serve { entry, .. } => {
+                let stored = usize::try_from(entry.0).ok().and_then(|i| classes.get(i));
+                tally.serve(stored == Some(&query.class));
+            }
+            BaselineDecision::Miss(_) => {
+                tally.miss();
+                let id = EntryId(classes.len() as u64);
+                if index.insert(id, vector).is_ok() {
+                    classes.push(query.class);
+                }
+            }
+        }
+    }
+    tally
+}
+
+/// Outcomes of a run over labeled queries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// Queries seen.
+    pub requests: u64,
+    /// Queries answered from cache.
+    pub served: u64,
+    /// Served answers that were wrong for the query.
+    pub false_hits: u64,
+}
+
+impl Tally {
+    /// Record a query that was not served.
+    pub fn miss(&mut self) {
+        self.requests += 1;
+    }
+
+    /// Record a served query; `correct` says whether the answer was right.
+    pub fn serve(&mut self, correct: bool) {
+        self.requests += 1;
+        self.served += 1;
+        if !correct {
+            self.false_hits += 1;
+        }
+    }
+
+    /// Served answers that were right.
+    pub fn safe_hits(&self) -> u64 {
+        self.served - self.false_hits
+    }
+
+    /// Share of queries served from cache.
+    pub fn hit_rate(&self) -> f64 {
+        ratio(self.served, self.requests)
+    }
+
+    /// Share of queries served *correctly* from cache.
+    pub fn safe_hit_rate(&self) -> f64 {
+        ratio(self.safe_hits(), self.requests)
+    }
+
+    /// Share of served answers that were wrong (the α of DESIGN.md §2).
+    pub fn false_hit_rate(&self) -> f64 {
+        ratio(self.false_hits, self.served)
+    }
+
+    /// Wilson upper bound on the false-hit rate at normal quantile `z`
+    /// (1.645 for 95% one-sided). With nothing served it is 1.
+    pub fn false_hit_upper(&self, z: f64) -> f64 {
+        wilson_upper(self.false_hits, self.served, z)
+    }
+}
+
+fn ratio(num: u64, den: u64) -> f64 {
+    if den == 0 {
+        0.0
+    } else {
+        num as f64 / den as f64
+    }
+}
+
+/// Upper end of the Wilson score interval for `successes` out of `trials`.
+///
+/// Unlike the plain `p ± z·se` interval it stays inside `[0, 1]` and does
+/// not collapse to zero width when no errors were observed, which is exactly
+/// the regime a cache with a small false-hit target lives in.
+pub fn wilson_upper(successes: u64, trials: u64, z: f64) -> f64 {
+    if trials == 0 {
+        return 1.0;
+    }
+    let n = trials as f64;
+    let p = successes as f64 / n;
+    let z2 = z * z;
+    let centre = p + z2 / (2.0 * n);
+    let spread = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt();
+    ((centre + spread) / (1.0 + z2 / n)).min(1.0)
+}
+
+/// Replay the same queries at each threshold. Shows the trade-off a fixed
+/// threshold forces: every point that serves more also risks more.
+pub fn sweep(
+    dims: usize,
+    thresholds: &[f32],
+    queries: &[LabeledQuery],
+    vectors: &[Vec<f32>],
+) -> Vec<(f32, Tally)> {
+    thresholds
+        .iter()
+        .map(|&t| (t, replay(dims, &FixedThreshold::new(t), queries, vectors)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::embed::HashingEmbedder;
+
+    #[test]
+    fn replay_counts_safe_and_false_hits() {
+        let queries = vec![
+            LabeledQuery::new("How do I reset my password?", 1),
+            LabeledQuery::new("how do i reset my password", 1),
+            LabeledQuery::new("What are your opening hours?", 2),
+            // Shares most words with the password question, but needs a
+            // different answer: a false hit for a loose threshold.
+            LabeledQuery::new("How do I reset my username?", 3),
+        ];
+        let e = HashingEmbedder::new(512);
+        let vectors = embed_all(&e, &queries).expect("embeds");
+
+        let loose = replay(512, &FixedThreshold::new(0.5), &queries, &vectors);
+        assert_eq!((loose.requests, loose.served, loose.false_hits), (4, 2, 1));
+
+        let strict = replay(512, &FixedThreshold::new(0.95), &queries, &vectors);
+        assert_eq!(
+            (strict.requests, strict.served, strict.false_hits),
+            (4, 1, 0)
+        );
+    }
+
+    #[test]
+    fn sweep_serves_less_as_the_threshold_rises() {
+        let queries: Vec<LabeledQuery> = [
+            ("How do I reset my password?", 1),
+            ("how do i reset my password", 1),
+            ("How do I reset my username?", 2),
+            ("What are your opening hours?", 3),
+            ("what are your opening hours today", 3),
+        ]
+        .iter()
+        .map(|&(t, c)| LabeledQuery::new(t, c))
+        .collect();
+        let e = HashingEmbedder::new(512);
+        let vectors = embed_all(&e, &queries).expect("embeds");
+        let points = sweep(512, &[0.3, 0.6, 0.9, 0.999], &queries, &vectors);
+        assert_eq!(points.len(), 4);
+        for pair in points.windows(2) {
+            assert!(pair[0].1.served >= pair[1].1.served, "{points:?}");
+        }
+        assert!(points.iter().all(|(_, t)| t.requests == 5));
+    }
+
+    #[test]
+    fn rates_follow_the_counts() {
+        let mut t = Tally::default();
+        t.miss();
+        t.serve(true);
+        t.serve(true);
+        t.serve(false);
+        assert_eq!(
+            (t.requests, t.served, t.false_hits, t.safe_hits()),
+            (4, 3, 1, 2)
+        );
+        assert!((t.hit_rate() - 0.75).abs() < 1e-12);
+        assert!((t.safe_hit_rate() - 0.5).abs() < 1e-12);
+        assert!((t.false_hit_rate() - 1.0 / 3.0).abs() < 1e-12);
+        assert_eq!(Tally::default().false_hit_rate(), 0.0);
+        assert_eq!(Tally::default().false_hit_upper(1.645), 1.0);
+    }
+
+    #[test]
+    fn wilson_matches_hand_computed_values() {
+        // 0 of 100 at z = 1.96: (z²/2n + z·√(z²/4n²)) / (1 + z²/n) ≈ 0.0370.
+        assert!((wilson_upper(0, 100, 1.96) - 0.036_995).abs() < 1e-5);
+        // 5 of 10 at z = 1.96 ≈ 0.7634.
+        assert!((wilson_upper(5, 10, 1.96) - 0.763_41).abs() < 1e-4);
+        // More evidence tightens the bound.
+        assert!(wilson_upper(0, 1000, 1.645) < wilson_upper(0, 100, 1.645));
+        assert!(wilson_upper(10, 10, 1.96) <= 1.0);
+    }
+}
