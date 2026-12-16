@@ -147,6 +147,20 @@ pub fn wilson_upper(successes: u64, trials: u64, z: f64) -> f64 {
     ((centre + spread) / (1.0 + z2 / n)).min(1.0)
 }
 
+/// Replay the same queries at each threshold. Shows the trade-off a fixed
+/// threshold forces: every point that serves more also risks more.
+pub fn sweep(
+    dims: usize,
+    thresholds: &[f32],
+    queries: &[LabeledQuery],
+    vectors: &[Vec<f32>],
+) -> Vec<(f32, Tally)> {
+    thresholds
+        .iter()
+        .map(|&t| (t, replay(dims, &FixedThreshold::new(t), queries, vectors)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +187,28 @@ mod tests {
             (strict.requests, strict.served, strict.false_hits),
             (4, 1, 0)
         );
+    }
+
+    #[test]
+    fn sweep_serves_less_as_the_threshold_rises() {
+        let queries: Vec<LabeledQuery> = [
+            ("How do I reset my password?", 1),
+            ("how do i reset my password", 1),
+            ("How do I reset my username?", 2),
+            ("What are your opening hours?", 3),
+            ("what are your opening hours today", 3),
+        ]
+        .iter()
+        .map(|&(t, c)| LabeledQuery::new(t, c))
+        .collect();
+        let e = HashingEmbedder::new(512);
+        let vectors = embed_all(&e, &queries).expect("embeds");
+        let points = sweep(512, &[0.3, 0.6, 0.9, 0.999], &queries, &vectors);
+        assert_eq!(points.len(), 4);
+        for pair in points.windows(2) {
+            assert!(pair[0].1.served >= pair[1].1.served, "{points:?}");
+        }
+        assert!(points.iter().all(|(_, t)| t.requests == 5));
     }
 
     #[test]
