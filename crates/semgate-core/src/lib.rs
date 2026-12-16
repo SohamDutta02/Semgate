@@ -32,6 +32,7 @@
 mod baseline;
 mod decision;
 pub mod embed;
+pub mod eval;
 mod fingerprint;
 pub mod index;
 pub mod jcs;

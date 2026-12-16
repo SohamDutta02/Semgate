@@ -18,6 +18,8 @@ All notable changes to Semgate. Versions follow the milestones in
 - `FixedThreshold`: the embed-and-threshold baseline (serve the nearest entry
   when its similarity clears one threshold), the reference point the
   calibrated gate has to beat.
+- `eval::Tally`: hit, safe-hit and false-hit rates for a run, with a Wilson
+  upper bound on the false-hit rate.
 
 ### M1: exact-match proxy
 
