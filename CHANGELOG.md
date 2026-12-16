@@ -20,6 +20,9 @@ All notable changes to Semgate. Versions follow the milestones in
   calibrated gate has to beat.
 - `eval::Tally`: hit, safe-hit and false-hit rates for a run, with a Wilson
   upper bound on the false-hit rate.
+- `eval::replay`: replays labeled queries in order through one partition with
+  the baseline, scoring a hit as correct when the stored class matches
+  (the SemBenchmark convention) and inserting every miss.
 
 ### M1: exact-match proxy
 

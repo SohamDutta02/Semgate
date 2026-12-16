@@ -1,5 +1,73 @@
-//! Evaluation harness (milestone M2): counting what a gate served and how
-//! often it was wrong, with an upper confidence bound on that error rate.
+//! Evaluation harness (milestone M2): replaying labeled queries through a
+//! gate, counting what it served and how often it was wrong, with an upper
+//! confidence bound on that error rate.
+
+use crate::EntryId;
+use crate::baseline::{BaselineDecision, FixedThreshold};
+use crate::embed::{EmbedError, Embedder};
+use crate::index::FlatIndex;
+
+/// A query and the class of answers that are correct for it. A served answer
+/// is correct when it was stored for a query of the same class, the
+/// convention vCache's SemBenchmark datasets use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabeledQuery {
+    /// The question text.
+    pub text: String,
+    /// Class of answers that are correct for it.
+    pub class: u64,
+}
+
+impl LabeledQuery {
+    /// Build a labeled query.
+    pub fn new(text: impl Into<String>, class: u64) -> Self {
+        LabeledQuery {
+            text: text.into(),
+            class,
+        }
+    }
+}
+
+/// Embed every query once, so several gates can be replayed on the same
+/// vectors.
+pub fn embed_all<E: Embedder>(
+    embedder: &E,
+    queries: &[LabeledQuery],
+) -> Result<Vec<Vec<f32>>, EmbedError> {
+    queries.iter().map(|q| embedder.embed(&q.text)).collect()
+}
+
+/// Replay `queries` in order through one partition with the fixed-threshold
+/// baseline. A served answer counts as correct when its stored class matches
+/// the query's class; every miss is inserted, as a cache would after calling
+/// the model. `vectors[i]` is the embedding of `queries[i]`.
+pub fn replay(
+    dims: usize,
+    gate: &FixedThreshold,
+    queries: &[LabeledQuery],
+    vectors: &[Vec<f32>],
+) -> Tally {
+    let mut index = FlatIndex::new(dims);
+    let mut classes: Vec<u64> = Vec::new();
+    let mut tally = Tally::default();
+    for (query, vector) in queries.iter().zip(vectors) {
+        let candidates = index.search(vector, 1).unwrap_or_default();
+        match gate.decide(&candidates) {
+            BaselineDecision::Serve { entry, .. } => {
+                let stored = usize::try_from(entry.0).ok().and_then(|i| classes.get(i));
+                tally.serve(stored == Some(&query.class));
+            }
+            BaselineDecision::Miss(_) => {
+                tally.miss();
+                let id = EntryId(classes.len() as u64);
+                if index.insert(id, vector).is_ok() {
+                    classes.push(query.class);
+                }
+            }
+        }
+    }
+    tally
+}
 
 /// Outcomes of a run over labeled queries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -82,6 +150,30 @@ pub fn wilson_upper(successes: u64, trials: u64, z: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::embed::HashingEmbedder;
+
+    #[test]
+    fn replay_counts_safe_and_false_hits() {
+        let queries = vec![
+            LabeledQuery::new("How do I reset my password?", 1),
+            LabeledQuery::new("how do i reset my password", 1),
+            LabeledQuery::new("What are your opening hours?", 2),
+            // Shares most words with the password question, but needs a
+            // different answer: a false hit for a loose threshold.
+            LabeledQuery::new("How do I reset my username?", 3),
+        ];
+        let e = HashingEmbedder::new(512);
+        let vectors = embed_all(&e, &queries).expect("embeds");
+
+        let loose = replay(512, &FixedThreshold::new(0.5), &queries, &vectors);
+        assert_eq!((loose.requests, loose.served, loose.false_hits), (4, 2, 1));
+
+        let strict = replay(512, &FixedThreshold::new(0.95), &queries, &vectors);
+        assert_eq!(
+            (strict.requests, strict.served, strict.false_hits),
+            (4, 1, 0)
+        );
+    }
 
     #[test]
     fn rates_follow_the_counts() {
