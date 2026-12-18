@@ -33,6 +33,8 @@ jobs:
         run: cargo test --workspace
       - name: Benchmarks compile
         run: cargo bench --workspace --no-run
+      - name: Replay example runs
+        run: cargo run -p semgate-core --example replay
 
   sdk-smoke:
     name: OpenAI SDK smoke test and figures
