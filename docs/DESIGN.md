@@ -310,6 +310,8 @@ Every veto is exported as a metric label and in the `x-semgate-veto` response he
 
 **Ablations.** Embedded history instead of an exact fingerprint; two-way gate (no Verify tier); no cost model; no admission control; no contradiction guard.
 
+**Offline harness (in `semgate_core::eval`).** Queries are replayed in arrival order through one partition, each embedded once. A served answer counts as correct when it was stored for a query of the same class, which is the convention SemBenchmark uses. Every miss is inserted, as a cache would after calling the model. `sweep` repeats the replay at several thresholds on the same vectors. `pick_threshold` keeps the point with the most safe hits among those whose one-sided Wilson upper bound on the false-hit rate is within the target, and returns nothing when the data cannot show that bound. That outcome is common on small samples: 0 false hits out of 3 served still leaves a 95% bound of about 47%. The same rule, applied per partition and with a calibrated risk score in place of raw similarity, is the threshold selection of M3.
+
 ### 12.1 Running without a GPU
 
 Semgate's own work (hashing, vector search, guards, risk scoring) runs on a CPU. A GPU is only ever needed to run an LLM, and every milestone has a CPU-only substitute:
