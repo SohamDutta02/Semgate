@@ -26,6 +26,9 @@ All notable changes to Semgate. Versions follow the milestones in
 - `eval::sweep` and `cargo run -p semgate-core --example replay`: the
   baseline's hit-rate versus false-hit-rate trade-off across thresholds, on
   any `{"text", "class"}` JSONL file (a small synthetic set is bundled).
+- `eval::pick_threshold`: the sweep point with the most safe hits whose Wilson
+  upper bound on the false-hit rate is within a target, or none when the data
+  cannot show that bound.
 
 ### M1: exact-match proxy
 

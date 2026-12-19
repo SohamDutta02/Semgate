@@ -161,6 +161,19 @@ pub fn sweep(
         .collect()
 }
 
+/// From sweep points, the one with the most safe hits among those whose
+/// Wilson upper bound on the false-hit rate (at `z`) is at most `target`.
+/// `None` when no threshold can show that bound on this data, which on small
+/// samples is the honest answer: zero observed false hits out of 3 served
+/// still leaves an upper bound near 50%.
+pub fn pick_threshold(points: &[(f32, Tally)], target: f64, z: f64) -> Option<(f32, Tally)> {
+    points
+        .iter()
+        .filter(|(_, t)| t.served > 0 && t.false_hit_upper(z) <= target)
+        .max_by_key(|(_, t)| t.safe_hits())
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +222,29 @@ mod tests {
             assert!(pair[0].1.served >= pair[1].1.served, "{points:?}");
         }
         assert!(points.iter().all(|(_, t)| t.requests == 5));
+    }
+
+    #[test]
+    fn pick_prefers_safe_hits_within_the_bound() {
+        let t = |requests, served, false_hits| Tally {
+            requests,
+            served,
+            false_hits,
+        };
+        let points = [
+            (0.5, t(1000, 500, 50)), // upper bound above 10%
+            (0.8, t(1000, 300, 2)),  // upper bound about 2%
+            (0.9, t(1000, 200, 0)),  // upper bound about 1.3%
+            (0.99, t(1000, 0, 0)),   // serves nothing
+        ];
+        let (threshold, tally) = pick_threshold(&points, 0.05, 1.645).expect("one fits");
+        assert_eq!(threshold, 0.8);
+        assert_eq!(tally.safe_hits(), 298);
+        assert_eq!(
+            pick_threshold(&points, 0.015, 1.645).map(|p| p.0),
+            Some(0.9)
+        );
+        assert_eq!(pick_threshold(&points, 0.001, 1.645), None);
     }
 
     #[test]
