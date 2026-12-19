@@ -29,6 +29,8 @@ All notable changes to Semgate. Versions follow the milestones in
 - `eval::pick_threshold`: the sweep point with the most safe hits whose Wilson
   upper bound on the false-hit rate is within a target, or none when the data
   cannot show that bound.
+- The replay example takes `--target RATE` (default 0.05) and reports the
+  threshold it would pick, or that the data is too small to show the bound.
 
 ### M1: exact-match proxy
 
