@@ -2,7 +2,7 @@
 //! fixed threshold should on it.
 
 use semgate_core::HashingEmbedder;
-use semgate_core::eval::{LabeledQuery, embed_all, sweep};
+use semgate_core::eval::{LabeledQuery, embed_all, pick_threshold, sweep};
 use serde_json::Value;
 
 fn bundled() -> Vec<LabeledQuery> {
@@ -50,4 +50,29 @@ fn raising_the_threshold_never_serves_more_or_errs_more() {
     // The loosest threshold serves a near-miss; the strictest serves none.
     assert!(points[0].1.false_hits > 0, "{points:?}");
     assert_eq!(points[points.len() - 1].1.false_hits, 0, "{points:?}");
+}
+
+#[test]
+fn small_sample_cannot_show_a_tight_bound() {
+    // DESIGN.md §12 and the replay example both say this; keep them honest.
+    let queries = bundled();
+    let vectors = embed_all(&HashingEmbedder::new(512), &queries).expect("embeds");
+    let points = sweep(
+        512,
+        &[0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99],
+        &queries,
+        &vectors,
+    );
+    assert_eq!(pick_threshold(&points, 0.05, 1.645), None, "{points:?}");
+
+    let strictest = points[points.len() - 1].1;
+    assert_eq!(
+        (strictest.served, strictest.false_hits),
+        (3, 0),
+        "{points:?}"
+    );
+    assert!((strictest.false_hit_upper(1.645) - 0.474).abs() < 0.001);
+
+    let (_, loose) = pick_threshold(&points, 0.6, 1.645).expect("a loose target is met");
+    assert!(loose.false_hit_upper(1.645) <= 0.6);
 }
