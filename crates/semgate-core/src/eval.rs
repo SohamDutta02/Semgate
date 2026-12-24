@@ -28,6 +28,51 @@ impl LabeledQuery {
     }
 }
 
+/// A line of a labeled-query file that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    /// 1-based line number.
+    pub line: usize,
+    /// What was wrong with it.
+    pub reason: &'static str,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.reason)
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+/// Parse JSONL with one `{"text": "...", "class": N}` object per line, the
+/// shape of a SemBenchmark export reduced to the fields replay needs. Blank
+/// lines are skipped; other fields are ignored.
+pub fn parse_labeled_jsonl(input: &str) -> Result<Vec<LabeledQuery>, ParseError> {
+    let mut queries = Vec::new();
+    for (i, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let err = |reason| ParseError {
+            line: i + 1,
+            reason,
+        };
+        let value: serde_json::Value =
+            serde_json::from_str(line).map_err(|_| err("not valid JSON"))?;
+        let text = value
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| err("\"text\" must be a string"))?;
+        let class = value
+            .get("class")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| err("\"class\" must be a non-negative integer"))?;
+        queries.push(LabeledQuery::new(text, class));
+    }
+    Ok(queries)
+}
+
 /// Embed every query once, so several gates can be replayed on the same
 /// vectors.
 pub fn embed_all<E: Embedder>(
@@ -245,6 +290,45 @@ mod tests {
             Some(0.9)
         );
         assert_eq!(pick_threshold(&points, 0.001, 1.645), None);
+    }
+
+    #[test]
+    fn jsonl_parses_and_reports_the_bad_line() {
+        let ok =
+            "{\"text\": \"a\", \"class\": 1, \"extra\": true}\n\n{\"text\": \"b\", \"class\": 2}\n";
+        assert_eq!(
+            parse_labeled_jsonl(ok),
+            Ok(vec![LabeledQuery::new("a", 1), LabeledQuery::new("b", 2)])
+        );
+        let cases = [
+            ("{\"text\": \"a\", \"class\": 1}\nnope", 2, "not valid JSON"),
+            ("{\"class\": 1}", 1, "\"text\" must be a string"),
+            (
+                "{\"text\": \"a\", \"class\": -1}",
+                1,
+                "\"class\" must be a non-negative integer",
+            ),
+            (
+                "{\"text\": \"a\", \"class\": \"1\"}",
+                1,
+                "\"class\" must be a non-negative integer",
+            ),
+        ];
+        for (input, line, reason) in cases {
+            assert_eq!(
+                parse_labeled_jsonl(input),
+                Err(ParseError { line, reason }),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            ParseError {
+                line: 3,
+                reason: "not valid JSON"
+            }
+            .to_string(),
+            "line 3: not valid JSON"
+        );
     }
 
     #[test]

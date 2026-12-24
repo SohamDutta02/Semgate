@@ -15,8 +15,7 @@
 use std::process::ExitCode;
 
 use semgate_core::HashingEmbedder;
-use semgate_core::eval::{LabeledQuery, embed_all, pick_threshold, sweep};
-use serde_json::Value;
+use semgate_core::eval::{embed_all, parse_labeled_jsonl, pick_threshold, sweep};
 
 const THRESHOLDS: [f32; 7] = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99];
 /// One-sided 95% normal quantile.
@@ -49,23 +48,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut queries = Vec::new();
-    for (n, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-    {
-        let parsed: Option<LabeledQuery> = serde_json::from_str::<Value>(line)
-            .ok()
-            .and_then(|v| Some(LabeledQuery::new(v["text"].as_str()?, v["class"].as_u64()?)));
-        match parsed {
-            Some(q) => queries.push(q),
-            None => {
-                eprintln!("{path}:{}: expected {{\"text\": ..., \"class\": N}}", n + 1);
-                return ExitCode::FAILURE;
-            }
+    let queries = match parse_labeled_jsonl(&text) {
+        Ok(q) => q,
+        Err(e) => {
+            eprintln!("{path}: {e}");
+            return ExitCode::FAILURE;
         }
-    }
+    };
 
     let dims = 512;
     let vectors = match embed_all(&HashingEmbedder::new(dims), &queries) {
