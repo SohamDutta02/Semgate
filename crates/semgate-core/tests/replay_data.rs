@@ -2,8 +2,7 @@
 //! fixed threshold should on it.
 
 use semgate_core::HashingEmbedder;
-use semgate_core::eval::{LabeledQuery, embed_all, pick_threshold, sweep};
-use serde_json::Value;
+use semgate_core::eval::{LabeledQuery, embed_all, parse_labeled_jsonl, pick_threshold, sweep};
 
 fn bundled() -> Vec<LabeledQuery> {
     let path = concat!(
@@ -11,15 +10,7 @@ fn bundled() -> Vec<LabeledQuery> {
         "/examples/data/synthetic_paraphrases.jsonl"
     );
     let text = std::fs::read_to_string(path).expect("bundled file is readable");
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|line| {
-            let v: Value = serde_json::from_str(line).expect("each line is JSON");
-            let text = v["text"].as_str().expect("text is a string");
-            let class = v["class"].as_u64().expect("class is an integer");
-            LabeledQuery::new(text, class)
-        })
-        .collect()
+    parse_labeled_jsonl(&text).expect("bundled file parses")
 }
 
 #[test]
