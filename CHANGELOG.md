@@ -31,6 +31,8 @@ All notable changes to Semgate. Versions follow the milestones in
   cannot show that bound.
 - The replay example takes `--target RATE` (default 0.05) and reports the
   threshold it would pick, or that the data is too small to show the bound.
+- `eval::parse_labeled_jsonl`: reads `{"text", "class"}` JSONL into labeled
+  queries, skipping blank lines and reporting the first bad line by number.
 
 ### M1: exact-match proxy
 
