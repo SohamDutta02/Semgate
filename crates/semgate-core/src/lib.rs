@@ -51,7 +51,7 @@ pub use fingerprint::{
     Auth, ContextFingerprint, ConversationState, Fingerprinted, QueryKey, fingerprint,
     fingerprint_request, query_key,
 };
-pub use index::{FlatIndex, IndexError};
+pub use index::{FlatIndex, IndexError, PartitionedIndex};
 pub use request::{
     Api, CanonicalRequest, ConversationStateResolver, NoConversationState, RequestFlags,
     RoutePolicy, TemperatureBucket, canonicalize, canonicalize_value,

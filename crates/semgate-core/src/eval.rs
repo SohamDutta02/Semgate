@@ -5,7 +5,7 @@
 use crate::EntryId;
 use crate::baseline::{BaselineDecision, FixedThreshold};
 use crate::embed::{EmbedError, Embedder};
-use crate::index::FlatIndex;
+use crate::index::PartitionedIndex;
 
 /// A query and the class of answers that are correct for it. A served answer
 /// is correct when it was stored for a query of the same class, the
@@ -16,15 +16,25 @@ pub struct LabeledQuery {
     pub text: String,
     /// Class of answers that are correct for it.
     pub class: u64,
+    /// Context partition the query arrives in. Stands in for the context
+    /// fingerprint: queries in different partitions never share answers.
+    pub partition: u64,
 }
 
 impl LabeledQuery {
-    /// Build a labeled query.
+    /// Build a labeled query in partition 0.
     pub fn new(text: impl Into<String>, class: u64) -> Self {
         LabeledQuery {
             text: text.into(),
             class,
+            partition: 0,
         }
+    }
+
+    /// The same query, arriving in `partition`.
+    pub fn in_partition(mut self, partition: u64) -> Self {
+        self.partition = partition;
+        self
     }
 }
 
@@ -46,8 +56,9 @@ impl std::fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 /// Parse JSONL with one `{"text": "...", "class": N}` object per line, the
-/// shape of a SemBenchmark export reduced to the fields replay needs. Blank
-/// lines are skipped; other fields are ignored.
+/// shape of a SemBenchmark export reduced to the fields replay needs. An
+/// optional `"partition": N` places the query in a context partition
+/// (default 0). Blank lines are skipped; other fields are ignored.
 pub fn parse_labeled_jsonl(input: &str) -> Result<Vec<LabeledQuery>, ParseError> {
     let mut queries = Vec::new();
     for (i, line) in input.lines().enumerate() {
@@ -68,7 +79,13 @@ pub fn parse_labeled_jsonl(input: &str) -> Result<Vec<LabeledQuery>, ParseError>
             .get("class")
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| err("\"class\" must be a non-negative integer"))?;
-        queries.push(LabeledQuery::new(text, class));
+        let partition = match value.get("partition") {
+            None => 0,
+            Some(p) => p
+                .as_u64()
+                .ok_or_else(|| err("\"partition\" must be a non-negative integer"))?,
+        };
+        queries.push(LabeledQuery::new(text, class).in_partition(partition));
     }
     Ok(queries)
 }
@@ -82,8 +99,8 @@ pub fn embed_all<E: Embedder>(
     queries.iter().map(|q| embedder.embed(&q.text)).collect()
 }
 
-/// Replay `queries` in order through one partition with the fixed-threshold
-/// baseline. A served answer counts as correct when its stored class matches
+/// Replay `queries` in order with the fixed-threshold baseline, each query
+/// searching only its own partition. A served answer counts as correct when its stored class matches
 /// the query's class; every miss is inserted, as a cache would after calling
 /// the model. `vectors[i]` is the embedding of `queries[i]`.
 pub fn replay(
@@ -92,11 +109,13 @@ pub fn replay(
     queries: &[LabeledQuery],
     vectors: &[Vec<f32>],
 ) -> Tally {
-    let mut index = FlatIndex::new(dims);
+    let mut index: PartitionedIndex<u64> = PartitionedIndex::new(dims);
     let mut classes: Vec<u64> = Vec::new();
     let mut tally = Tally::default();
     for (query, vector) in queries.iter().zip(vectors) {
-        let candidates = index.search(vector, 1).unwrap_or_default();
+        let candidates = index
+            .search(&query.partition, vector, 1)
+            .unwrap_or_default();
         match gate.decide(&candidates) {
             BaselineDecision::Serve { entry, .. } => {
                 let stored = usize::try_from(entry.0).ok().and_then(|i| classes.get(i));
@@ -105,7 +124,7 @@ pub fn replay(
             BaselineDecision::Miss(_) => {
                 tally.miss();
                 let id = EntryId(classes.len() as u64);
-                if index.insert(id, vector).is_ok() {
+                if index.insert(query.partition, id, vector).is_ok() {
                     classes.push(query.class);
                 }
             }
@@ -328,6 +347,37 @@ mod tests {
             }
             .to_string(),
             "line 3: not valid JSON"
+        );
+    }
+
+    #[test]
+    fn replay_never_serves_across_partitions() {
+        let q = "How do I reset my password?";
+        let queries = vec![
+            LabeledQuery::new(q, 1).in_partition(1),
+            LabeledQuery::new(q, 1).in_partition(2),
+            LabeledQuery::new(q, 1).in_partition(1),
+        ];
+        let e = HashingEmbedder::new(512);
+        let vectors = embed_all(&e, &queries).expect("embeds");
+        // Even at the loosest threshold, the identical question in partition 2
+        // is a miss; only the repeat inside partition 1 is served.
+        let tally = replay(512, &FixedThreshold::new(0.0), &queries, &vectors);
+        assert_eq!((tally.requests, tally.served, tally.false_hits), (3, 1, 0));
+    }
+
+    #[test]
+    fn jsonl_reads_an_optional_partition() {
+        let input =
+            "{\"text\": \"a\", \"class\": 1, \"partition\": 3}\n{\"text\": \"b\", \"class\": 2}";
+        let parsed = parse_labeled_jsonl(input).expect("parses");
+        assert_eq!((parsed[0].partition, parsed[1].partition), (3, 0));
+        assert_eq!(
+            parse_labeled_jsonl("{\"text\": \"a\", \"class\": 1, \"partition\": \"x\"}"),
+            Err(ParseError {
+                line: 1,
+                reason: "\"partition\" must be a non-negative integer"
+            })
         );
     }
 
