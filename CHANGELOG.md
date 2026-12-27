@@ -33,6 +33,9 @@ All notable changes to Semgate. Versions follow the milestones in
   threshold it would pick, or that the data is too small to show the bound.
 - `eval::parse_labeled_jsonl`: reads `{"text", "class"}` JSONL into labeled
   queries, skipping blank lines and reporting the first bad line by number.
+- `PartitionedIndex`: one `FlatIndex` per partition key (by default the
+  context fingerprint). Every call takes a single key, so a search cannot
+  reach entries from another context; empty partitions are dropped.
 
 ### M1: exact-match proxy
 

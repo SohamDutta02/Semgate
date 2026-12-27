@@ -5,7 +5,9 @@
 //! row-major buffer and scans it exactly, which is cache-friendly and needs
 //! no tuning. DESIGN.md §9 switches large partitions to HNSW later.
 
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
 
 use crate::EntryId;
 use crate::embed::dot;
@@ -129,6 +131,103 @@ impl FlatIndex {
     }
 }
 
+/// One [`FlatIndex`] per partition key, so a search only ever sees entries
+/// from the caller's own partition. The proxy keys partitions by
+/// [`ContextFingerprint`](crate::ContextFingerprint): two requests can only
+/// share an answer when everything but the final question is byte-identical
+/// (DESIGN.md §3). No call takes more than one key, so there is no way to
+/// search across partitions.
+#[derive(Debug, Clone)]
+pub struct PartitionedIndex<K = crate::ContextFingerprint> {
+    dims: usize,
+    partitions: HashMap<K, FlatIndex>,
+}
+
+impl<K: Eq + Hash> PartitionedIndex<K> {
+    /// An empty index for vectors of length `dims`.
+    pub fn new(dims: usize) -> Self {
+        PartitionedIndex {
+            dims,
+            partitions: HashMap::new(),
+        }
+    }
+
+    /// Vector length this index accepts.
+    pub fn dimensions(&self) -> usize {
+        self.dims
+    }
+
+    /// Number of non-empty partitions.
+    pub fn partitions(&self) -> usize {
+        self.partitions.len()
+    }
+
+    /// Entries across all partitions.
+    pub fn len(&self) -> usize {
+        self.partitions.values().map(FlatIndex::len).sum()
+    }
+
+    /// Whether no partition holds an entry.
+    pub fn is_empty(&self) -> bool {
+        self.partitions.is_empty()
+    }
+
+    /// Entries in one partition.
+    pub fn partition_len(&self, key: &K) -> usize {
+        self.partitions.get(key).map_or(0, FlatIndex::len)
+    }
+
+    fn check(&self, vector: &[f32]) -> Result<(), IndexError> {
+        if vector.len() == self.dims {
+            Ok(())
+        } else {
+            Err(IndexError::Dimensions {
+                expected: self.dims,
+                got: vector.len(),
+            })
+        }
+    }
+
+    /// Add `vector` for `id` in partition `key`, replacing any vector already
+    /// stored for `id` there.
+    pub fn insert(&mut self, key: K, id: EntryId, vector: &[f32]) -> Result<(), IndexError> {
+        self.check(vector)?;
+        let dims = self.dims;
+        self.partitions
+            .entry(key)
+            .or_insert_with(|| FlatIndex::new(dims))
+            .insert(id, vector)
+    }
+
+    /// Remove `id` from partition `key`. A partition left empty is dropped.
+    pub fn remove(&mut self, key: &K, id: EntryId) -> bool {
+        let Some(partition) = self.partitions.get_mut(key) else {
+            return false;
+        };
+        let removed = partition.remove(id);
+        if partition.is_empty() {
+            self.partitions.remove(key);
+        }
+        removed
+    }
+
+    /// The `k` most similar entries to `query` within partition `key`, best
+    /// first. A partition that does not exist has no candidates; a vector of
+    /// the wrong length is an error either way.
+    pub fn search(
+        &self,
+        key: &K,
+        query: &[f32],
+        k: usize,
+    ) -> Result<Vec<(EntryId, f32)>, IndexError> {
+        self.check(query)?;
+        match self.partitions.get(key) {
+            Some(partition) => partition.search(query, k),
+            None => Ok(Vec::new()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +235,45 @@ mod tests {
 
     fn ids(results: &[(EntryId, f32)]) -> Vec<u64> {
         results.iter().map(|(id, _)| id.0).collect()
+    }
+
+    #[test]
+    fn partitions_never_see_each_other() {
+        let e = HashingEmbedder::new(64);
+        let v = e.embed("How do I reset my password?").expect("embeds");
+        let mut index: PartitionedIndex<u64> = PartitionedIndex::new(64);
+        index.insert(1, EntryId(10), &v).expect("inserts");
+
+        // The identical vector is a perfect match in its own partition...
+        assert_eq!(ids(&index.search(&1, &v, 5).expect("searches")), vec![10]);
+        // ...and invisible from any other.
+        assert!(index.search(&2, &v, 5).expect("searches").is_empty());
+
+        index.insert(2, EntryId(20), &v).expect("inserts");
+        assert_eq!(ids(&index.search(&1, &v, 5).expect("searches")), vec![10]);
+        assert_eq!(ids(&index.search(&2, &v, 5).expect("searches")), vec![20]);
+        assert_eq!((index.len(), index.partitions()), (2, 2));
+    }
+
+    #[test]
+    fn empty_partitions_are_dropped_and_dimensions_always_checked() {
+        let mut index: PartitionedIndex<u64> = PartitionedIndex::new(3);
+        index
+            .insert(7, EntryId(1), &[1.0, 0.0, 0.0])
+            .expect("inserts");
+        assert!(!index.remove(&7, EntryId(2)));
+        assert!(!index.remove(&8, EntryId(1)));
+        assert!(index.remove(&7, EntryId(1)));
+        assert!(index.is_empty());
+        assert_eq!(index.partition_len(&7), 0);
+
+        let wrong = IndexError::Dimensions {
+            expected: 3,
+            got: 2,
+        };
+        assert_eq!(index.search(&7, &[1.0, 0.0], 1), Err(wrong));
+        assert_eq!(index.insert(7, EntryId(1), &[1.0, 0.0]), Err(wrong));
+        assert!(index.is_empty());
     }
 
     #[test]
