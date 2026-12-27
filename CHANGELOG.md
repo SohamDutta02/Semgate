@@ -36,6 +36,9 @@ All notable changes to Semgate. Versions follow the milestones in
 - `PartitionedIndex`: one `FlatIndex` per partition key (by default the
   context fingerprint). Every call takes a single key, so a search cannot
   reach entries from another context; empty partitions are dropped.
+- Replay is partition-aware: `LabeledQuery` carries a partition (JSONL field
+  `"partition"`, default 0) and each query searches only its own, so an
+  identical question in another context is always a miss.
 
 ### M1: exact-match proxy
 
