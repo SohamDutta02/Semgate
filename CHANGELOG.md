@@ -39,6 +39,9 @@ All notable changes to Semgate. Versions follow the milestones in
 - Replay is partition-aware: `LabeledQuery` carries a partition (JSONL field
   `"partition"`, default 0) and each query searches only its own, so an
   identical question in another context is always a miss.
+- Proxy config gains a `[semantic]` section (`enabled`, `embedder`, `dims`,
+  `threshold`), validated at startup. Semantic lookup is not wired into the
+  request path yet, so `enabled = true` is rejected instead of ignored.
 
 ### M1: exact-match proxy
 

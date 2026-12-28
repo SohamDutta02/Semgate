@@ -31,6 +31,15 @@ conversation_states = 100000          # Responses API IDs remembered for previou
 # unless tool_choice is "none".
 read_only_tools = []
 
+[semantic]
+# Serving a stored answer to a differently worded question in the same
+# context (milestone M2). Not wired into the proxy yet: enabled = true is
+# rejected at startup.
+enabled = false
+embedder = "hashing"                  # lexical baseline; CPU-only, no download
+dims = 512
+threshold = 0.95                      # minimum cosine similarity to serve
+
 [auth]
 # "passthrough": each client API key is its own tenant, and the client's key
 #                is forwarded upstream. Good for local use.

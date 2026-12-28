@@ -16,6 +16,9 @@ pub struct Config {
     /// Cache behaviour.
     #[serde(default)]
     pub cache: CacheConfig,
+    /// Semantic lookup (milestone M2). Off by default.
+    #[serde(default)]
+    pub semantic: SemanticConfig,
     /// How callers are identified.
     #[serde(default)]
     pub auth: AuthConfig,
@@ -98,6 +101,43 @@ impl Default for CacheConfig {
     }
 }
 
+/// Semantic lookup: serving a stored answer to a differently worded question
+/// within the same context partition (DESIGN.md §4). Not wired into the
+/// request path yet, so `enabled = true` is rejected rather than ignored.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SemanticConfig {
+    /// Turn semantic lookup on. Exact-match caching is unaffected.
+    pub enabled: bool,
+    /// How questions are embedded.
+    pub embedder: EmbedderKind,
+    /// Embedding length.
+    pub dims: usize,
+    /// Minimum cosine similarity for the fixed-threshold baseline to serve,
+    /// in `(0, 1]`.
+    pub threshold: f32,
+}
+
+impl Default for SemanticConfig {
+    fn default() -> Self {
+        SemanticConfig {
+            enabled: false,
+            embedder: EmbedderKind::Hashing,
+            dims: 512,
+            threshold: 0.95,
+        }
+    }
+}
+
+/// Embedders the proxy can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedderKind {
+    /// Lexical feature hashing: deterministic, CPU-only, no model download.
+    /// A baseline, not a production embedder.
+    Hashing,
+}
+
 /// How callers are identified.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,7 +200,31 @@ impl std::error::Error for ConfigError {}
 impl Config {
     /// Parse a TOML document.
     pub fn from_toml(text: &str) -> Result<Config, ConfigError> {
-        toml::from_str(text).map_err(|e| ConfigError(e.to_string()))
+        let config: Config = toml::from_str(text).map_err(|e| ConfigError(e.to_string()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Reject settings that parse but cannot be honoured.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let s = &self.semantic;
+        if s.dims == 0 {
+            return Err(ConfigError("semantic.dims must be at least 1".into()));
+        }
+        if !(s.threshold > 0.0 && s.threshold <= 1.0) {
+            return Err(ConfigError(format!(
+                "semantic.threshold must be in (0, 1], got {}",
+                s.threshold
+            )));
+        }
+        if s.enabled {
+            return Err(ConfigError(
+                "semantic.enabled: semantic lookup is not wired into the proxy yet \
+                 (milestone M2); leave it false"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     /// A configuration that forwards to `base_url` with every other setting
@@ -175,6 +239,7 @@ impl Config {
                 timeout_secs: default_timeout(),
             },
             cache: CacheConfig::default(),
+            semantic: SemanticConfig::default(),
             auth: AuthConfig::default(),
         }
     }
@@ -250,7 +315,29 @@ mod tests {
                 d.conversation_states
             )
         );
+        assert_eq!(example.semantic, defaults.semantic);
         assert_eq!(example.auth.mode, defaults.auth.mode);
+    }
+
+    #[test]
+    fn semantic_settings_are_validated() {
+        let base = "[upstream]\nbase_url = \"x\"\n[semantic]\n";
+        let ok =
+            Config::from_toml(&format!("{base}dims = 256\nthreshold = 0.9\n")).expect("parses");
+        assert_eq!((ok.semantic.dims, ok.semantic.threshold), (256, 0.9));
+        assert!(!ok.semantic.enabled);
+
+        for (body, needle) in [
+            ("dims = 0\n", "semantic.dims"),
+            ("threshold = 0.0\n", "semantic.threshold"),
+            ("threshold = 1.5\n", "semantic.threshold"),
+            ("threshold = nan\n", "semantic.threshold"),
+            ("enabled = true\n", "not wired into the proxy yet"),
+        ] {
+            let err = Config::from_toml(&format!("{base}{body}")).expect_err(body);
+            assert!(err.0.contains(needle), "{body}: {err}");
+        }
+        assert!(Config::from_toml(&format!("{base}embedder = \"bert\"\n")).is_err());
     }
 
     #[test]
